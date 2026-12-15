@@ -4,7 +4,7 @@ Git-native CAD source tooling for Jw_cad-style 2D architectural drafting, design
 
 ![2D CAD SVG/PDF Output Preview](docs/assets/preview-2d-cad.png)
 
-> **Key Highlights**: Rust core & transactional editor · AI-editable NDJSON/TOML source of truth () · Strict validation & semantic Git diff · Jw_cad () boundary import/export · Styled PDF & SVG output · Architecture decisions documented in [](ADR.md)
+> **Key Highlights**: Rust core & transactional editor · AI-editable NDJSON/TOML source of truth (`SOURCE_FORMAT.md`) · Strict validation & semantic Git diff · Jw_cad (`JWW`) boundary import/export · Styled PDF & SVG output · Architecture decisions documented in [`ADR.md`](ADR.md)
 
 See the [documentation index](docs/README.md) for drafting guides, source contracts,
 compatibility evidence, and implementation plans.
