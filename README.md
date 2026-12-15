@@ -1,6 +1,10 @@
 # CAD
 
-Git-native CAD source tooling for Jw_cad-style 2D architectural drafting.
+Git-native CAD source tooling for Jw_cad-style 2D architectural drafting, designed so both humans and coding agents can edit, validate, diff, and review drawings safely.
+
+![2D CAD SVG/PDF Output Preview](docs/assets/preview-2d-cad.png)
+
+> **Key Highlights**: Rust core & transactional editor · AI-editable NDJSON/TOML source of truth () · Strict validation & semantic Git diff · Jw_cad () boundary import/export · Styled PDF & SVG output · Architecture decisions documented in [](ADR.md)
 
 See the [documentation index](docs/README.md) for drafting guides, source contracts,
 compatibility evidence, and implementation plans.
