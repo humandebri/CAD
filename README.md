@@ -61,7 +61,16 @@ pnpm --dir apps/viewer dev           # ブラウザビューア (http://127.0.0.
 pnpm --dir apps/viewer desktop:dev   # Tauri デスクトップアプリ（macOS・HTTP サーバ不要）
 ```
 
-投影・日影・天空率を使わない場合は、起動またはビルド時に `VITE_CAD_MASSING=0` を指定すると作図ツールの一覧からこの3項目を隠せます。例として `VITE_CAD_MASSING=0 pnpm --dir apps/viewer desktop:dev` で起動できます。既定ではすべて表示され、CLI の計算機能は設定にかかわらず利用できます。
+投影・日影・天空率の計算は既定で有効です。画面だけ簡素化するには `VITE_CAD_MASSING=0 pnpm --dir apps/viewer desktop:dev` で起動します。計算処理そのものを省く場合は、次のように Rust の既定機能も無効にします。
+
+```bash
+# CLI から建築解析を除外
+cargo build --locked -p cad-cli --no-default-features
+# macOS アプリの画面と Rust 側の両方から建築解析を除外
+VITE_CAD_MASSING=0 pnpm --dir apps/viewer exec tauri build -- --no-default-features
+```
+
+この構成でも通常の作図・面積計測・図面出力は利用できます。既定構成に戻すときは環境変数と `--no-default-features` を外して再ビルドしてください。
 
 ### 3. CLI・AI で正本を直接編集し、意味差分を比較する
 
@@ -146,13 +155,15 @@ scripts/             # セットアップ・ローカル CI ゲート・スキ�
 
 ## 検証ゲートと不変条件テスト
 
+変更箇所に絞る場合は `python3 scripts/test-changed.py` を使います。モジュールの担当範囲、CLI 仕様の生成、1万・10万図形での性能測定については [変更時の検証と保守](docs/maintenance.md) を参照してください。
+
 日常の再現可能なローカル CI ゲート（追跡・未追跡ファイル一覧の不変性も検証）:
 
 ```bash
 scripts/ci-local.sh
 ```
 
-macOS で PDF の画像比較を実行するには、Poppler の `pdftoppm` が必要です（`brew install poppler`）。画面の追加検査に使う vlmkit は通常の依存から外しています。必要なときだけ `apps/viewer` で `pnpm dlx @mizchi/vlmkit@0.23.0 --help` を実行してください。
+macOS の CI では SVG と PDF を承認済みの画像と比較し、失敗時には比較結果を保存します。ローカルで PDF の画像比較を実行するには、Poppler の `pdftoppm` が必要です（`brew install poppler`）。画面の追加検査に使う vlmkit は通常の依存から外しています。必要なときだけ `apps/viewer` で `pnpm dlx @mizchi/vlmkit@0.23.0 --help` を実行してください。
 
 以下のコマンドで個別に検証できます。Rust の全テストとデスクトップ E2E はビルド先を共有するため、順番に実行してください。
 

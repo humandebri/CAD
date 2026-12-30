@@ -278,6 +278,7 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    #[cfg(feature = "massing")]
     #[command(
         about = "Calculate prism projections, flat-ground sun shadows or horizontal sky visibility"
     )]
@@ -286,7 +287,7 @@ enum Command {
         #[arg(long, default_value = "-")]
         out: PathBuf,
     },
-    #[command(about = "Generate a checked drawing edit request for drafting or massing tools")]
+    #[command(about = "Generate a checked drawing edit request for drafting tools")]
     Generate {
         project: PathBuf,
         #[arg(long)]
@@ -302,6 +303,7 @@ enum Command {
             help = "Annotation batch request: replace, set_style or set_writing_mode"
         )]
         text_edit: bool,
+        #[cfg(feature = "massing")]
         #[arg(
             long,
             help = "Save massing conditions/results/source revisions to a new external JSON report"
@@ -521,6 +523,8 @@ enum Command {
 impl Command {
     fn source_projects(&self) -> Vec<&Path> {
         match self {
+            #[cfg(feature = "massing")]
+            Self::AnalyzeMassing { .. } => Vec::new(),
             Self::EntityHistory { .. }
             | Self::EntityBlame { .. }
             | Self::ReviewBundle { .. }
@@ -532,7 +536,6 @@ impl Command {
             | Self::ImportJws { .. }
             | Self::CopyJws { .. }
             | Self::ListParts { .. }
-            | Self::AnalyzeMassing { .. }
             | Self::SheetViewports { .. }
             | Self::ExportDxf { .. }
             | Self::GitDiff { .. }
@@ -991,6 +994,7 @@ fn main() -> Result<()> {
             };
             output_text(&out, &text)?;
         }
+        #[cfg(feature = "massing")]
         Some(Command::AnalyzeMassing { request, out }) => {
             let input = fs::canonicalize(&request).into_diagnostic()?;
             if resolve_output_path(&out)? == input {
@@ -1030,6 +1034,7 @@ fn main() -> Result<()> {
             text_replace,
             text_style,
             text_edit,
+            #[cfg(feature = "massing")]
             analysis_out,
             out,
         }) => {
@@ -1088,6 +1093,7 @@ fn main() -> Result<()> {
                 operation: Box::new(edit.operation),
                 expected_files: preview.source_files,
             };
+            #[cfg(feature = "massing")]
             if let Some(path) = analysis_out {
                 if path == Path::new("-")
                     || resolve_output_path(&path)? == resolve_output_path(&out)?
@@ -1883,6 +1889,19 @@ mod tests {
             );
         }
     }
+    #[cfg(not(feature = "massing"))]
+    #[test]
+    fn basic_cli_excludes_analysis_commands() {
+        assert!(super::Cli::try_parse_from(["cadc", "analyze-massing", "request.json"]).is_err());
+        assert!(
+            super::Cli::try_parse_from([
+                "cadc", "check", "example", "--format", "json", "--out", "-"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[cfg(feature = "massing")]
     #[test]
     fn massing_command_parses_without_project_recovery() {
         let parsed = super::Cli::try_parse_from([

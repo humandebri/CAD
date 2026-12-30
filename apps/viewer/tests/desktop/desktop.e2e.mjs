@@ -3,6 +3,8 @@ import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync, readdirSy
 import { execFileSync } from "node:child_process";
 import { resolve,dirname,basename } from "node:path";
 
+const cadc = process.env.CAD_E2E_CLI ?? resolve(import.meta.dirname, "../../../../target/debug/cadc");
+
 async function reveal(element) {
   const route = await browser.execute(target => ({
     tab: target.closest("[role='tabpanel']")?.getAttribute("aria-labelledby"),
@@ -285,7 +287,7 @@ describe("CAD Review desktop", () => {
     execFileSync("git",["-C",projectPath,"add","cad.project.toml"]);
     execFileSync("git",["-C",projectPath,"commit","-m","incoming project name"]);
     writeFileSync(projectSourcePath,projectSourceBefore);
-    execFileSync(resolve(import.meta.dirname,"../../../../target/debug/cadc"),["check",projectPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"});
+    execFileSync(cadc,["check",projectPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"});
     const mergeIndexBefore = readFileSync(resolve(projectPath,".git/index"));
     const mergeEntitiesBefore = readFileSync(entitiesPath,"utf8");
     const mergeHeadBefore = execFileSync("git",["-C",projectPath,"rev-parse","HEAD"],{encoding:"utf8"});
@@ -356,7 +358,7 @@ describe("CAD Review desktop", () => {
     await browser.waitUntil(async () => (await importDialog.$("p[role='status']").getText()).includes("Checked CAD project saved and opened"), {timeout:15_000});
     assert(existsSync(resolve(importedPath,"cad.project.toml")),"DXF project not published");
     assert.equal(JSON.parse(readFileSync(importedReport,"utf8")).status,"ready");
-    const checked = JSON.parse(execFileSync(resolve(import.meta.dirname,"../../../../target/debug/cadc"),["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"}));
+    const checked = JSON.parse(execFileSync(cadc,["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"}));
     assert.equal(checked.status,"ok");
     for (const [path,bytes] of exchangeOriginal) assert.equal(readFileSync(path,"utf8"),bytes,"DXF import changed original project");
     await activate(await importDialog.$("button=Close"));
@@ -383,7 +385,7 @@ describe("CAD Review desktop", () => {
     assert.notEqual(added[0].id,portablePart.entities[0].id);
     assert.deepEqual(added[0].p1,portablePart.entities[0].p1.map(coordinate=>coordinate+10000));
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    assert.equal(JSON.parse(execFileSync(resolve(import.meta.dirname,"../../../../target/debug/cadc"),["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
+    assert.equal(JSON.parse(execFileSync(cadc,["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
     await activate(await $("button[aria-label='Undo']"));
     await browser.waitUntil(()=>readFileSync(importedEntitiesPath,"utf8")===pastedBefore,{timeout:15_000});
     assert.equal(readFileSync(resolve(importedPath,"rules/styles.toml"),"utf8"),stylesBeforePaste);
@@ -411,7 +413,7 @@ describe("CAD Review desktop", () => {
     const jwsAdded=readFileSync(importedEntitiesPath,"utf8").trim().split("\n").map(JSON.parse).filter(entity=>!originalPastedIds.has(entity.id));
     assert.equal(jwsAdded.length,1);assert.deepEqual(jwsAdded[0].p1,[5000,6000]);assert.deepEqual(jwsAdded[0].p2,[1000,8000]);
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    assert.equal(JSON.parse(execFileSync(resolve(import.meta.dirname,"../../../../target/debug/cadc"),["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
+    assert.equal(JSON.parse(execFileSync(cadc,["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
     await activate(await $("button[aria-label='Undo']"));
     await browser.waitUntil(()=>readFileSync(importedEntitiesPath,"utf8")===pastedBefore,{timeout:15_000});
     assert.equal(readFileSync(resolve(importedPath,"rules/styles.toml"),"utf8"),stylesBeforePaste);
@@ -748,7 +750,7 @@ describe("CAD Review desktop", () => {
       await activate(await $("button=Apply building preview"));
       await browser.waitUntil(()=>entities().length>count,{timeout:15_000});
       await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-      assert.equal(JSON.parse(execFileSync(resolve(import.meta.dirname,"../../../../target/debug/cadc"),["check",projectPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
+      assert.equal(JSON.parse(execFileSync(cadc,["check",projectPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
       assert.deepEqual(readFileSync(`${projectPath}/.git/index`),indexBeforeMassing);
       await activate(await $("button[aria-label='Undo']"));
       await browser.waitUntil(()=>source()===beforeMassing,{timeout:15_000});
@@ -829,8 +831,6 @@ describe("CAD Review desktop", () => {
     await activate(await $("button[aria-label='Export PDF']"));
     await browser.waitUntil(() => existsSync(pdfPath), { timeout: 15_000 });
     assert.equal(readFileSync(pdfPath).subarray(0, 5).toString(), "%PDF-");
-    const cadc = resolve(import.meta.dirname, "../../../../target/debug/cadc");
-    execFileSync("cargo", ["build", "-p", "cad-cli"], { cwd: resolve(import.meta.dirname, "../../../.."), stdio: "pipe" });
     const jwwPath = `${pdfPath}.jww`, reportPath = `${jwwPath}.report.json`;
     execFileSync(cadc, ["check", projectPath, "--drawing", "plan_1f", "--target", "jww-v600", "--format", "json", "--out", "-"], { stdio: "pipe" });
     execFileSync(cadc, ["export-jww", projectPath, "--drawing", "plan_1f", "--out", jwwPath, "--report", reportPath], { stdio: "pipe" });

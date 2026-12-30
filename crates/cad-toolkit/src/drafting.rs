@@ -82,6 +82,7 @@ pub enum Geometry {
         #[serde(default)]
         rotation_deg: f64,
     },
+    #[cfg(feature = "massing")]
     MassingProjection {
         footprint_ids: Vec<String>,
         height_mm: f64,
@@ -90,12 +91,14 @@ pub enum Geometry {
         yaw_deg: f64,
         elevation_deg: f64,
     },
+    #[cfg(feature = "massing")]
     SunShadow {
         footprint_ids: Vec<String>,
         height_mm: f64,
         sun_azimuth_deg: f64,
         sun_altitude_deg: f64,
     },
+    #[cfg(feature = "massing")]
     SkyView {
         footprint_ids: Vec<String>,
         height_mm: f64,
@@ -116,6 +119,7 @@ fn full_circle() -> f64 {
 pub struct GeneratedEdit {
     pub operation: EditOperation,
     pub warnings: Vec<String>,
+    #[cfg(feature = "massing")]
     pub analysis_report: Option<crate::massing::Report>,
 }
 
@@ -167,9 +171,11 @@ pub fn generate(
         .ok_or_else(|| invalid("drawing does not exist"))?;
     let mut values = Vec::new();
     let mut warnings = Vec::new();
+    #[cfg(feature = "massing")]
     let mut analysis_report = None;
     let line = |p1: Point, p2: Point| json!({"type":"line","p1":p1,"p2":p2});
     match &request.geometry {
+        #[cfg(feature = "massing")]
         Geometry::MassingProjection {
             footprint_ids,
             height_mm,
@@ -201,6 +207,7 @@ pub fn generate(
             warnings.extend(report.warnings.clone());
             analysis_report = Some(report);
         }
+        #[cfg(feature = "massing")]
         Geometry::SunShadow {
             footprint_ids,
             height_mm,
@@ -232,6 +239,7 @@ pub fn generate(
             warnings.extend(report.warnings.clone());
             analysis_report = Some(report);
         }
+        #[cfg(feature = "massing")]
         Geometry::SkyView {
             footprint_ids,
             height_mm,
@@ -521,6 +529,7 @@ pub fn generate(
     Ok(GeneratedEdit {
         operation: EditOperation::Batch { operations },
         warnings,
+        #[cfg(feature = "massing")]
         analysis_report,
     })
 }
@@ -675,6 +684,7 @@ pub fn replace_text(
     Ok(GeneratedEdit {
         operation: EditOperation::Batch { operations },
         warnings: Vec::new(),
+        #[cfg(feature = "massing")]
         analysis_report: None,
     })
 }
@@ -682,6 +692,17 @@ pub fn replace_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "massing"))]
+    #[test]
+    fn basic_build_omits_analysis_geometry() {
+        let schema = serde_json::to_string(&schemars::schema_for!(Geometry)).unwrap();
+        assert!(schema.contains("double_line"));
+        for name in ["sun_shadow", "sky_view", "massing_projection"] {
+            assert!(!schema.contains(name));
+        }
+    }
+
+    #[cfg(feature = "massing")]
     #[test]
     fn massing_generators_are_checked_and_undoable_without_changing_footprints() {
         let temp = tempfile::tempdir().unwrap();

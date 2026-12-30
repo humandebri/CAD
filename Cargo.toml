@@ -31,7 +31,7 @@ cad-render-svg = { path = "crates/cad-render-svg" }
 cad-render-pdf = { path = "crates/cad-render-pdf" }
 cad-diff = { path = "crates/cad-diff" }
 cad-git = { path = "crates/cad-git" }
-cad-toolkit = { path = "crates/cad-toolkit" }
+cad-toolkit = { path = "crates/cad-toolkit", default-features = false }
 cad-exchange = { path = "crates/cad-exchange" }
 # Published dxf 0.6.x requires chrono. Pin upstream's time migration until 0.7 is released.
 dxf = { git = "https://github.com/ixmilia/dxf-rs", rev = "b5babf8612cdbf5c840385dddb31355a46421d36" }
@@ -67,3 +67,10 @@ skrifa = "0.44"
 tauri = "2.13.1"
 tauri-build = "2.6.3"
 tauri-plugin-dialog = "2.7.1"
+
+# Keep source locations for backtraces without full variable debug information.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

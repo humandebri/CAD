@@ -18,25 +18,28 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo check -p cad-desktop --no-default-features
-cargo run -p cad-cli -- --help >/dev/null
+cargo build --locked -p cad-cli --bin cadc
+CADC="${CARGO_TARGET_DIR:-target}/debug/cadc"
+python3 scripts/check-docs.py "$CADC"
 SMOKE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_ROOT"' EXIT
 cp -R examples/house-small "$SMOKE_ROOT/house-small"
-cargo run -p cad-cli -- format "$SMOKE_ROOT/house-small"
-cargo run -p cad-cli -- check "$SMOKE_ROOT/house-small" --format json --out "$SMOKE_ROOT/check.json"
-cargo run -p cad-cli -- render "$SMOKE_ROOT/house-small" --format svg --out "$SMOKE_ROOT/plan_1f.svg"
-cargo run -p cad-cli -- diff "$SMOKE_ROOT/house-small" examples/house-small-modified --format json --out "$SMOKE_ROOT/diff.json"
-cargo run -p cad-cli -- diff "$SMOKE_ROOT/house-small" examples/house-small-modified --format svg --out "$SMOKE_ROOT/plan_1f.diff.svg"
+"$CADC" format "$SMOKE_ROOT/house-small"
+"$CADC" check "$SMOKE_ROOT/house-small" --format json --out "$SMOKE_ROOT/check.json"
+"$CADC" render "$SMOKE_ROOT/house-small" --format svg --out "$SMOKE_ROOT/plan_1f.svg"
+"$CADC" diff "$SMOKE_ROOT/house-small" examples/house-small-modified --format json --out "$SMOKE_ROOT/diff.json"
+"$CADC" diff "$SMOKE_ROOT/house-small" examples/house-small-modified --format svg --out "$SMOKE_ROOT/plan_1f.diff.svg"
 IMPORT_PARENT="$SMOKE_ROOT/jww"
 mkdir -p "$IMPORT_PARENT"
-cargo run -p cad-cli -- import-jww examples/jww-fixtures/Test1.jww --out "$IMPORT_PARENT/test1_imported"
-cargo run -p cad-cli -- check "$IMPORT_PARENT/test1_imported" --format json --out "$IMPORT_PARENT/test1_imported/build/check.json"
-cargo run -p cad-cli -- render "$IMPORT_PARENT/test1_imported" --format svg --out "$IMPORT_PARENT/test1_imported/build/test1.svg"
-cargo run -p cad-cli -- export-jww "$IMPORT_PARENT/test1_imported" --drawing test1 --out "$IMPORT_PARENT/test1-exported.jww" --report "$IMPORT_PARENT/test1-export-report.json" --allow-lossy
+"$CADC" import-jww examples/jww-fixtures/Test1.jww --out "$IMPORT_PARENT/test1_imported"
+"$CADC" check "$IMPORT_PARENT/test1_imported" --format json --out "$IMPORT_PARENT/test1_imported/build/check.json"
+"$CADC" render "$IMPORT_PARENT/test1_imported" --format svg --out "$IMPORT_PARENT/test1_imported/build/test1.svg"
+"$CADC" check "$IMPORT_PARENT/test1_imported" --drawing test1 --target jww-v600 --format json --out -
+"$CADC" export-jww "$IMPORT_PARENT/test1_imported" --drawing test1 --out "$IMPORT_PARENT/test1-exported.jww" --report "$IMPORT_PARENT/test1-export-report.json" --allow-lossy
 test -s "$IMPORT_PARENT/test1-exported.jww"
 test -s "$IMPORT_PARENT/test1-export-report.json"
-cargo run -p cad-cli -- import-jww "$IMPORT_PARENT/test1-exported.jww" --out "$IMPORT_PARENT/test1_reimported"
-cargo run -p cad-cli -- check "$IMPORT_PARENT/test1_reimported" --format json --out "$IMPORT_PARENT/test1_reimported/build/check.json"
+"$CADC" import-jww "$IMPORT_PARENT/test1-exported.jww" --out "$IMPORT_PARENT/test1_reimported"
+"$CADC" check "$IMPORT_PARENT/test1_reimported" --format json --out "$IMPORT_PARENT/test1_reimported/build/check.json"
 cargo metadata --no-deps --format-version 1 >/dev/null
 
 pnpm --dir apps/viewer build

@@ -444,7 +444,6 @@ dependencies = [
  "resvg",
  "rustix",
  "schemars",
- "serde",
  "serde_json",
  "tempfile",
  "toml",

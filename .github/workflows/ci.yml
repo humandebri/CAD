@@ -4,10 +4,24 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: cad-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
+  audits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0,cargo-machete@0.9.1
+      - run: cargo audit --deny warnings
+      - run: cargo machete crates apps/viewer/src-tauri
+
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -19,10 +33,6 @@ jobs:
           toolchain: 1.97.1
           components: rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit@0.23.0
-      - run: cargo audit --deny warnings
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
@@ -47,7 +57,10 @@ jobs:
           cargo run -p cad-cli -- source-schema --out build/ci-source-schemas
           python scripts/validate-source-schemas.py build/ci-source-schemas examples/direct-edit-guide
           cargo run -p cad-cli -- check examples/direct-edit-guide --target cad --format json --out -
-      - run: cargo check -p cad-desktop --no-default-features
+      - name: Check builds without massing analysis
+        run: |
+          cargo check --locked -p cad-desktop -p cad-toolkit --no-default-features --all-targets
+          cargo test --locked -p cad-cli -p cad-toolkit --no-default-features basic_
 
   viewer:
     runs-on: ubuntu-latest
@@ -63,7 +76,8 @@ jobs:
       - name: Build cadc CLI and sample review artifacts for viewer E2E
         working-directory: .
         run: |
-          cargo build -p cad-cli --bin cadc
+          cargo build --locked -p cad-cli --bin cadc
+          python3 scripts/check-docs.py target/debug/cadc
           mkdir -p examples/house-small/build
           ./target/debug/cadc check examples/house-small --target cad --format json --out examples/house-small/build/check.json
           ./target/debug/cadc render examples/house-small --format svg --out examples/house-small/build/plan_1f.svg
@@ -94,6 +108,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/viewer/pnpm-lock.yaml') }}
       - uses: pnpm/action-setup@v4
         with:
           version: 11.0.8
@@ -103,6 +122,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/viewer/pnpm-lock.yaml
       - run: pnpm --dir apps/viewer install --frozen-lockfile --ignore-scripts
+      - name: Compare macOS SVG and PDF with reviewed images
+        run: |
+          command -v pdftoppm || brew install poppler
+          cargo build --locked -p cad-cli --bin cadc
+          pnpm --dir apps/viewer exec playwright install chromium
+          pnpm --dir apps/viewer exec playwright test output-acceptance.spec.ts --update-snapshots=none
       - run: pnpm --dir apps/viewer desktop:e2e
         env:
           CAD_E2E_KEEP_ARTIFACTS: "1"
@@ -110,4 +135,4 @@ jobs:
         if: failure()
         with:
           name: macos-desktop-e2e
-          path: apps/viewer/test-results/desktop-e2e
+          path: apps/viewer/test-results/

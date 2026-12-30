@@ -287,6 +287,7 @@ fn generated(
                 return Err(invalid("copies must be 1..1000"));
             }
             point(*step_mm)?;
+            #[cfg(feature = "massing")]
             if matches!(
                 geometry,
                 Geometry::MassingProjection { .. }

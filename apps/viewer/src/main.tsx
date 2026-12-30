@@ -2,7 +2,7 @@
  * apps/viewer: generated CAD review artifacts are loaded from fixed build paths.
  * The viewer keeps SVG interactive by inlining it and reading data-entity-id.
  */
-import { render, type ComponentChildren } from "preact";
+import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { DxfExchangeDialog, type DxfFileReport } from "./dxf-exchange-dialog";
 import { GitCommitPanel, type CommitPreview } from "./git-commit-panel";
@@ -10,16 +10,10 @@ import { SheetViewportsPanel, type SheetPreview } from "./sheet-viewports-panel"
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import {
-  AlertTriangle,
   Circle,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
   FileInput,
   FilePlus2,
-  FileJson2,
   FileOutput,
   FolderOpen,
   Copy,
@@ -41,11 +35,9 @@ import {
   ArrowUpRight,
   Dot,
   FileText,
-  Lock,
   Maximize2,
   MousePointer2,
   PenLine,
-  Plus,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -53,7 +45,6 @@ import {
   Scan,
   ScanSearch,
   Undo2,
-  Unlock,
   Waypoints,
   Type as TypeIcon,
   ZoomIn,
@@ -62,12 +53,7 @@ import {
 import {
   type Artifacts,
   type AiContextState,
-  type CheckDiagnostic,
-  type CheckReport,
   type CommentRecord,
-  type DiffChange,
-  type DiffReport,
-  type DiffWarning,
   type LiveReviewState,
   type ExportReport,
   type EditOperation,
@@ -79,23 +65,34 @@ import {
   type ProjectState,
   type ProjectWatchEvent,
   type SnapCandidate,
-  emptyLayerWorkspace,
 } from "./artifacts";
 import { formatError } from "./app-errors";
-import { commandForKeyboardEvent, commandFromText, commandLabel, parseCoordinateInput, type CadCommand } from "./command-registry";
+import {
+  commandForKeyboardEvent,
+  commandFromText,
+  commandLabel,
+  parseCoordinateInput,
+  type CadCommand,
+} from "./command-registry";
 import { dimensionAnchorAt, dimensionOffset } from "./drafting-dimensions";
 import { PrintPreview } from "./print-preview";
 import { newBlockEntity, BLOCK_ENTITY_TYPES } from "./block-entities";
-import { closestEntityId } from "./svg-selection";
+import { closestEntityId, entitiesInArea } from "./svg-selection";
 import { sanitizeSvg } from "./svg-sanitizer";
-import { DraftingPanel, initialDraftingOptions, finiteDraftNumber, repeatableCommand, retuneDraftOperation } from "./drafting-panel";
+import {
+  DraftingPanel,
+  initialDraftingOptions,
+  finiteDraftNumber,
+  repeatableCommand,
+  retuneDraftOperation,
+} from "./drafting-panel";
 import { ToolkitPanel, type ToolkitMeasurement } from "./toolkit-panel";
 import { TextToolsPanel } from "./text-tools-panel";
 import { acquireCreationAttributes, CreationAttributesPanel, type CreationAttributes } from "./creation-attributes";
 import { GitStagePanel, type StagePreview } from "./git-stage-panel";
 import { GitMergePanel, type MergePreview } from "./git-merge-panel";
 import { ClipboardPanel, type CadClipboard, type PastePreview, type JwsPart } from "./clipboard-panel";
-import type {PartLibraryReport,LoadedLibraryPart} from "./part-library-panel";
+import { type PartLibraryReport, type LoadedLibraryPart } from "./part-library-panel";
 import { EntityHistoryPanel, type EntityHistory, type EntityBlame } from "./entity-history-panel";
 import {
   applyDrawingEdit,
@@ -103,9 +100,6 @@ import {
   expectedRevisionForOperation,
   listDrawingHistory,
   queryDrawingSnap,
-  redoDrawingEdit,
-  shouldRefreshDesktopReview,
-  undoDrawingEdit,
 } from "./desktop-editor";
 import { createDesktopComment, updateDesktopCommentStatus } from "./desktop-comments";
 import { LatestAiContextWriteQueue } from "./desktop-ai-context";
@@ -113,7 +107,6 @@ import { importJwwFromDesktop } from "./desktop-import";
 import { loadReviewSnapshotFromDesktop, type GitComparison } from "./desktop-loader";
 import { GitComparisonControls } from "./git-comparison";
 import {
-  exportDrawingPdfFromDesktop,
   exportJwwFromDesktop,
   exportJwwPreservingFromDesktop,
   extractOriginalJwwFromDesktop,
@@ -131,68 +124,65 @@ import {
   stopProjectWatch,
   subscribeProjectWatch,
 } from "./desktop-live-review";
-import {
-  beginWheelHistory,
-  committedWheelPrevious,
-  swapPreviousView,
-} from "./view-history";
+
 import { WorkspaceTabs } from "./workspace-tabs";
 import { useModalFocus } from "./modal-focus";
-import "./styles.css";
-import "./workspace.css";
-
-if (import.meta.env.VITE_CAD_DESKTOP_E2E === "1") {
-  void import("@wdio/tauri-plugin");
-}
 import {
-  type BBox,
   type Point,
   type ViewBox,
-  bboxFromElements,
   centerViewBoxAtPoint,
   classifyJwCadGesture,
-  computeFitSvgViewBox,
-  computeFitViewBox,
   formatViewBox,
   formatZoomScale,
   GESTURE_THRESHOLD_PX,
   MAX_ZOOM_SCALE,
   MIN_ZOOM_SCALE,
   panViewBox,
-  parseViewBox,
   viewBoxZoomScale,
-  wheelDeltaToScaleFactor,
   ZOOM_STEP_FACTOR,
   zoomViewBoxAtPoint,
 } from "./view-fit";
+import { changeHistory } from "./drawing-history";
+import { exportActivePdf } from "./pdf-export";
+import { loadArtifacts } from "./artifact-loader";
+import { LayerWorkspace } from "./layer-workspace";
+import { ProjectSetupDialog, ExportJwwDialog, type ProjectSetupMode } from "./project-dialogs";
+import {
+  PanelHeader,
+  AiContextStatusLine,
+  LiveReviewStatus,
+  ResultPanel,
+  EntityDetails,
+  type LoadState,
+} from "./review-panels";
+import { EntityPropertyEditor } from "./entity-properties";
+
+import { EditorToolButton, DraftOverlay, type EditorMode } from "./draft-overlay";
+import { parseSvgViewBox, sameViewBox, useCanvasNavigation } from "./canvas-navigation";
+import {
+  applyOrtho,
+  entityAnchor,
+  asCadPoint,
+  newDraftEntityId,
+  dimensionReferences,
+  entityVertices,
+  entityEditableInView,
+  offsetSide,
+  translateEditorEntity,
+  pointDistance,
+  pointArrayDistance,
+  pointAngle,
+  signedLineOffset,
+} from "./editor-geometry";
+import "./styles.css";
+import "./workspace.css";
+
+if (import.meta.env.VITE_CAD_DESKTOP_E2E === "1") {
+  void import("@wdio/tauri-plugin");
+}
 
 type ViewMode = "sheet" | "diff";
-type LoadState = "idle" | "loading" | "ready" | "error";
 type DragMode = "pan" | "jw-gesture" | "zoom-area" | "selection-area" | "right-wait" | "edit-move" | "edit-endpoint";
-type EditorMode =
-  | "endpoint" | "stretch" | "rectangle" | "fillet" | "chamfer" | "rectangular_array" | "create_block"
-  | "select"
-  | "move"
-  | "copy"
-  | "line"
-  | "polyline"
-  | "circle"
-  | "arc"
-  | "text"
-  | "dimension"
-  | "rotate"
-  | "scale"
-  | "mirror"
-  | "offset"
-  | "trim"
-  | "extend"
-  | "point"
-  | "insert_block"
-  | "edit_block"
-  | "hatch"
-  | "layout"
-  | "print_preview";
-
 type DragInteraction = {
   pointerId: number;
   mode: DragMode;
@@ -209,18 +199,8 @@ type SelectionRect = {
   height: number;
 };
 
-type ProjectSetupMode = "new" | "add" | "duplicate";
-
 const PAN_DRAG_THRESHOLD_PX = 3;
-const WHEEL_HISTORY_DELAY_MS = 150;
 
-const paths = {
-  sheetSvg: "/build/plan_1f.svg",
-  diffSvg: "/build/plan_1f.diff.svg",
-  check: "/build/check.json",
-  diff: "/build/diff.json",
-  comments: "/comments/plan_1f.ndjson",
-};
 
 function App() {
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -292,9 +272,6 @@ function App() {
   const [snapCandidate, setSnapCandidate] = useState<SnapCandidate | null>(null);
   const [editMessage, setEditMessage] = useState("");
   const [isEditSaving, setIsEditSaving] = useState(false);
-  const [baseViewBox, setBaseViewBox] = useState<ViewBox | null>(null);
-  const [currentViewBox, setCurrentViewBox] = useState<ViewBox | null>(null);
-  const [previousViewBox, setPreviousViewBox] = useState<ViewBox | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [isZoomAreaActive, setIsZoomAreaActive] = useState(false);
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
@@ -308,9 +285,6 @@ function App() {
       close?.click();
     } else setProjectSetupMode(null);
   });
-  const drawingStageRef = useRef<HTMLDivElement>(null);
-  const svgSurfaceRef = useRef<HTMLDivElement>(null);
-  const currentViewBoxRef = useRef<ViewBox | null>(null);
   const lastCommentAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const projectStateRef = useRef<ProjectState | null>(null);
   const currentDrawingRef = useRef<string | null>(null);
@@ -323,8 +297,29 @@ function App() {
   const watchListenerReadyRef = useRef<Promise<() => void> | null>(null);
   const dragInteraction = useRef<DragInteraction | null>(null);
   const suppressClickUntil = useRef(0);
-  const wheelHistoryStart = useRef<ViewBox | null>(null);
-  const wheelHistoryTimer = useRef<number | null>(null);
+  const {
+    replaceCurrentViewBox,
+    clearPendingWheelHistory,
+    applyViewBox,
+    resetView,
+    zoomBy,
+    zoomToContent,
+    focusSelectedEntity,
+    currentSvgElement,
+    clientPointToSvg,
+    applyZoomArea,
+    goToPreviousView,
+    handleWheel,
+    baseViewBox,
+    setBaseViewBox,
+    currentViewBox,
+    setCurrentViewBox,
+    previousViewBox,
+    setPreviousViewBox,
+    currentViewBoxRef,
+    drawingStageRef,
+    svgSurfaceRef,
+  } = useCanvasNavigation(() => dragInteraction.current !== null);
   const aiContextWriteQueue = useMemo(() => new LatestAiContextWriteQueue(), []);
   const previousLayerVisibilityRef = useRef<LayerWorkspaceState | null>(null);
   const layerRulesQueue = useMemo(() => new LatestLayerRulesQueue(), []);
@@ -717,233 +712,6 @@ function App() {
     viewMode,
   ]);
 
-  function replaceCurrentViewBox(nextViewBox: ViewBox) {
-    currentViewBoxRef.current = nextViewBox;
-    setCurrentViewBox(nextViewBox);
-  }
-
-  function clearPendingWheelHistory() {
-    if (wheelHistoryTimer.current !== null) {
-      window.clearTimeout(wheelHistoryTimer.current);
-      wheelHistoryTimer.current = null;
-    }
-    wheelHistoryStart.current = null;
-  }
-
-  function commitPendingWheelHistory() {
-    if (wheelHistoryTimer.current !== null) {
-      window.clearTimeout(wheelHistoryTimer.current);
-      wheelHistoryTimer.current = null;
-    }
-    const startViewBox = wheelHistoryStart.current;
-    const current = currentViewBoxRef.current;
-    wheelHistoryStart.current = null;
-    const previous = committedWheelPrevious(startViewBox, current);
-    if (previous !== null) {
-      setPreviousViewBox(previous);
-    }
-  }
-
-  /** Discrete navigation replaces the one-step history with the current view. */
-  function applyViewBox(nextViewBox: ViewBox) {
-    const current = currentViewBoxRef.current;
-    if (current === null || sameViewBox(current, nextViewBox)) {
-      return;
-    }
-    clearPendingWheelHistory();
-    setPreviousViewBox(current);
-    replaceCurrentViewBox(nextViewBox);
-  }
-
-  function resetView() {
-    if (baseViewBox !== null) {
-      applyViewBox(baseViewBox);
-    }
-  }
-
-  function zoomBy(factor: number) {
-    const current = currentViewBoxRef.current;
-    if (baseViewBox === null || current === null) {
-      return;
-    }
-    const currentScale = viewBoxZoomScale(baseViewBox, current);
-    const zoom = zoomViewBoxAtPoint({
-      baseViewBox,
-      currentViewBox: current,
-      targetScale: currentScale * factor,
-      focusPoint: viewBoxCenter(current),
-      minScale: MIN_ZOOM_SCALE,
-      maxScale: MAX_ZOOM_SCALE,
-    });
-    if (zoom !== null) {
-      applyViewBox(zoom.viewBox);
-    }
-  }
-
-  function zoomToContent() {
-    const fit = contentFitViewBox();
-    if (fit !== null) {
-      applyViewBox(fit);
-    }
-  }
-
-  function contentFitViewBox(): ViewBox | null {
-    const svg = currentSvgElement();
-    if (svg === null) {
-      return null;
-    }
-    const content = bboxFromElements(
-      Array.from(svg.querySelectorAll("[data-entity-id][data-bbox]")).filter(
-        (element) => element.getAttribute("data-layer-visible") !== "false",
-      ),
-    );
-    return content === null ? null : fittedCadBBoxViewBox(content);
-  }
-
-  function focusSelectedEntity(entityId: string) {
-    const svg = currentSvgElement();
-    if (svg === null) {
-      return;
-    }
-    const matchedElements: Element[] = [];
-    svg.querySelectorAll("[data-entity-id][data-bbox]").forEach((element) => {
-      if (element.getAttribute("data-entity-id") === entityId) {
-        if (element.getAttribute("data-layer-visible") !== "false") {
-          matchedElements.push(element);
-        }
-      }
-    });
-    const content = bboxFromElements(matchedElements);
-    if (content === null) {
-      return;
-    }
-    const fit = fittedCadBBoxViewBox(content);
-    if (fit !== null) {
-      applyViewBox(fit);
-    }
-  }
-
-  function currentSvgElement(): SVGSVGElement | null {
-    const surface = svgSurfaceRef.current;
-    if (surface === null) {
-      return null;
-    }
-    return surface.querySelector("svg");
-  }
-
-  function fittedCadBBoxViewBox(content: BBox): ViewBox | null {
-    const stage = drawingStageRef.current;
-    if (stage === null || baseViewBox === null) {
-      return null;
-    }
-    const stageRect = stage.getBoundingClientRect();
-    const fit = computeFitViewBox({
-      stage: { width: stageRect.width, height: stageRect.height },
-      baseViewBox,
-      content,
-      maxScale: MAX_ZOOM_SCALE,
-    });
-    return fit?.viewBox ?? null;
-  }
-
-  function clientPointToSvg(point: Point): Point | null {
-    const svg = currentSvgElement();
-    const screenMatrix = svg?.getScreenCTM();
-    if (screenMatrix === null || screenMatrix === undefined) {
-      return null;
-    }
-    try {
-      const transformed = new DOMPoint(point.x, point.y).matrixTransform(screenMatrix.inverse());
-      if (!Number.isFinite(transformed.x) || !Number.isFinite(transformed.y)) {
-        return null;
-      }
-      return { x: transformed.x, y: transformed.y };
-    } catch {
-      return null;
-    }
-  }
-
-  function applyZoomArea(startClient: Point, endClient: Point): boolean {
-    const stage = drawingStageRef.current;
-    if (
-      stage === null ||
-      baseViewBox === null ||
-      Math.abs(endClient.x - startClient.x) < GESTURE_THRESHOLD_PX ||
-      Math.abs(endClient.y - startClient.y) < GESTURE_THRESHOLD_PX
-    ) {
-      return false;
-    }
-    const startSvg = clientPointToSvg(startClient);
-    const endSvg = clientPointToSvg(endClient);
-    if (startSvg === null || endSvg === null) {
-      return false;
-    }
-    const stageRect = stage.getBoundingClientRect();
-    const fit = computeFitSvgViewBox({
-      stage: { width: stageRect.width, height: stageRect.height },
-      baseViewBox,
-      content: pointsToBBox(startSvg, endSvg),
-      paddingPx: 0,
-      maxScale: MAX_ZOOM_SCALE,
-    });
-    if (fit === null) {
-      return false;
-    }
-    applyViewBox(fit.viewBox);
-    return true;
-  }
-
-  function goToPreviousView() {
-    const swapped = swapPreviousView(currentViewBoxRef.current, previousViewBox);
-    if (swapped === null) {
-      return;
-    }
-    clearPendingWheelHistory();
-    setPreviousViewBox(swapped.previous);
-    replaceCurrentViewBox(swapped.current);
-  }
-
-  function handleWheel(event: WheelEvent) {
-    event.preventDefault();
-    if (dragInteraction.current !== null) {
-      return;
-    }
-    const stage = drawingStageRef.current;
-    const current = currentViewBoxRef.current;
-    if (stage === null || baseViewBox === null || current === null) {
-      return;
-    }
-    const stageRect = stage.getBoundingClientRect();
-    const factor = wheelDeltaToScaleFactor(event.deltaY, event.deltaMode, stageRect.height);
-    const focusPoint = clientPointToSvg({ x: event.clientX, y: event.clientY });
-    if (factor === null || focusPoint === null) {
-      return;
-    }
-    const currentScale = viewBoxZoomScale(baseViewBox, current);
-    const zoom = zoomViewBoxAtPoint({
-      baseViewBox,
-      currentViewBox: current,
-      targetScale: currentScale * factor,
-      focusPoint,
-      minScale: MIN_ZOOM_SCALE,
-      maxScale: MAX_ZOOM_SCALE,
-    });
-    if (zoom === null || sameViewBox(current, zoom.viewBox)) {
-      return;
-    }
-
-    // A stream of trackpad or wheel events is one reversible navigation step.
-    wheelHistoryStart.current = beginWheelHistory(wheelHistoryStart.current, current);
-    if (wheelHistoryTimer.current !== null) {
-      window.clearTimeout(wheelHistoryTimer.current);
-    }
-    replaceCurrentViewBox(zoom.viewBox);
-    wheelHistoryTimer.current = window.setTimeout(
-      commitPendingWheelHistory,
-      WHEEL_HISTORY_DELAY_MS,
-    );
-  }
-
   function handlePointerDown(event: PointerEvent) {
     const anchorPoint = clientPointToSvg({ x: event.clientX, y: event.clientY });
     if (anchorPoint !== null && viewMode === "sheet") {
@@ -1052,30 +820,8 @@ function App() {
     const end = clientPointToSvg(endClient);
     const svg = currentSvgElement();
     if (start === null || end === null || svg === null) return;
-    const area = {
-      minX: Math.min(start.x, end.x),
-      minY: Math.min(-start.y, -end.y),
-      maxX: Math.max(start.x, end.x),
-      maxY: Math.max(-start.y, -end.y),
-    };
     const crossing = endClient.x < startClient.x;
-    const ids = new Set<string>();
-    svg.querySelectorAll("[data-entity-id][data-bbox]").forEach((element) => {
-      if (element.closest('[data-layer-visible="false"]') !== null) return;
-      for (let ancestor: Element | null = element; ancestor !== null; ancestor = ancestor.parentElement) {
-        const style = getComputedStyle(ancestor);
-        if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return;
-        if (ancestor === svg) break;
-      }
-      const values = element.getAttribute("data-bbox")?.split(",").map(Number);
-      const id = element.getAttribute("data-entity-id");
-      if (id === null || values === undefined || values.length !== 4 || values.some((value) => !Number.isFinite(value))) return;
-      const [minX, minY, maxX, maxY] = values;
-      const matches = crossing
-        ? maxX >= area.minX && minX <= area.maxX && maxY >= area.minY && minY <= area.maxY
-        : minX >= area.minX && maxX <= area.maxX && minY >= area.minY && maxY <= area.maxY;
-      if (matches) ids.add(id);
-    });
+    const ids = entitiesInArea(svg, start, end, crossing);
     setSelectedEntityIds(ids);
     setSelectedEntityId(ids.values().next().value ?? "");
     setEditMessage(`${crossing ? "Crossing" : "Window"} selection: ${ids.size}`);
@@ -1872,70 +1618,12 @@ function App() {
 
   async function performPdfExport() {
     if (!isDesktop || projectState === null || artifacts === null || historyState === null || pdfBusy) return;
-    const sequence = pdfExportGuard.begin();
-    const activeLayout = artifacts.layouts?.find((layout) => layout.active);
-    const outputPath = import.meta.env.VITE_CAD_DESKTOP_E2E === "1"
-      ? import.meta.env.VITE_CAD_E2E_PDF_PATH
-      : await save({
-          title: "Export PDF",
-          defaultPath: `${projectState.project_name}-${artifacts.currentDrawing}.pdf`,
-          filters: [{ name: "PDF", extensions: ["pdf"] }],
-        });
-    if (typeof outputPath !== "string") return;
-    if (!pdfExportGuard.accepts(sequence)) return;
-    setPdfBusy(true);
-    try {
-      await exportDrawingPdfFromDesktop({
-        projectPath: projectState.project_path,
-        drawing: artifacts.currentDrawing,
-        layout: activeLayout?.id ?? null,
-        outputPath,
-        overwrite: false,
-        expectedFiles: historyState?.current_files ?? [],
-      });
-      if (pdfExportGuard.accepts(sequence)) {
-        setEditMessage("PDF exported from the active layout");
-      }
-    } catch (error: unknown) {
-      const message = formatError(error, "PDF export failed");
-      if (!pdfExportGuard.accepts(sequence)) return;
-      if (message.includes("output already exists")) {
-        const overwrite = await confirm("Replace the existing PDF file?", {
-          title: "Export PDF",
-          kind: "warning",
-        });
-        if (overwrite && pdfExportGuard.accepts(sequence)) {
-          try {
-            await exportDrawingPdfFromDesktop({
-              projectPath: projectState.project_path,
-              drawing: artifacts.currentDrawing,
-              layout: activeLayout?.id ?? null,
-              outputPath,
-              overwrite: true,
-              expectedFiles: historyState?.current_files ?? [],
-            });
-            if (pdfExportGuard.accepts(sequence)) {
-              setEditMessage("PDF exported from the active layout");
-            }
-          } catch (retryError: unknown) {
-            if (pdfExportGuard.accepts(sequence)) {
-              const retryMessage = formatError(retryError, "PDF export failed");
-              setEditMessage(retryMessage);
-              if (shouldRefreshDesktopReview(retryMessage)) {
-                enqueueDesktopReview(projectState.project_path);
-              }
-            }
-          }
-        }
-      } else {
-        setEditMessage(message);
-        if (shouldRefreshDesktopReview(message)) {
-          enqueueDesktopReview(projectState.project_path);
-        }
-      }
-    } finally {
-      setPdfBusy(false);
-    }
+    await exportActivePdf({
+      projectPath: projectState.project_path,
+      drawing: artifacts.currentDrawing,
+      layout: artifacts.layouts?.find(layout => layout.active)?.id ?? null,
+      expectedFiles: historyState.current_files,
+    }, projectState.project_name, pdfExportGuard, setPdfBusy, setEditMessage, enqueueDesktopReview);
   }
 
   function rerunReview() {
@@ -2367,27 +2055,20 @@ function App() {
     setIsHistoryBusy(true);
     setHistoryMessage(undo ? "Undoing edit..." : "Redoing edit...");
     reviewQueue.reset();
-    const requestSequence = historySequenceRef.current;
-    const requestDrawing = artifacts.currentDrawing;
     try {
-      const request = {
-        drawing: requestDrawing,
-        expected_files: historyState?.current_files ?? [],
-      };
-      const result = undo
-        ? await undoDrawingEdit(projectState.project_path, request)
-        : await redoDrawingEdit(projectState.project_path, request);
-      if (
-        requestSequence !== historySequenceRef.current
-        || currentDrawingRef.current !== requestDrawing
-      ) {
-        // A watcher review may have started before Undo published its files.
-        // Always request a post-publication snapshot in the same project.
-        if (projectStateRef.current?.project_path === projectState.project_path && currentDrawingRef.current === requestDrawing) {
-          enqueueDesktopReview(projectState.project_path);
-        }
-        return;
-      }
+      const result = await changeHistory(
+        undo,
+        { project: projectState.project_path, drawing: artifacts.currentDrawing, sequence: historySequenceRef.current },
+        historyState?.current_files ?? [],
+        () => {
+          const project = projectStateRef.current?.project_path;
+          const drawing = currentDrawingRef.current;
+          return project && drawing ? { project, drawing, sequence: historySequenceRef.current } : null;
+        },
+        enqueueDesktopReview,
+        setHistoryMessage,
+      );
+      if (!result) return;
       setArtifacts((current) =>
         current === null
           ? current
@@ -2402,12 +2083,6 @@ function App() {
       setSnapCandidate(null);
       setHistoryMessage(`${undo ? "Undo" : "Redo"} applied`);
       enqueueDesktopReview(projectState.project_path);
-    } catch (error: unknown) {
-      const message = formatError(error, undo ? "undo failed" : "redo failed");
-      setHistoryMessage(message);
-      if (message.includes("revision_conflict") || message.includes("history")) {
-        enqueueDesktopReview(projectState.project_path);
-      }
     } finally {
       setIsHistoryBusy(false);
     }
@@ -3514,1184 +3189,8 @@ function App() {
   );
 }
 
-function applyOrtho(
-  point: [number, number],
-  base: [number, number] | null,
-  enabled: boolean,
-): [number, number] {
-  if (!enabled || base === null) return point;
-  return Math.abs(point[0] - base[0]) >= Math.abs(point[1] - base[1])
-    ? [point[0], base[1]]
-    : [base[0], point[1]];
-}
-
-function entityAnchor(entity: EditorEntity | null): { x: number; y: number } {
-  if (entity === null) {
-    return { x: 0, y: 0 };
-  }
-  const record = entity as Record<string, unknown>;
-  const points = Array.isArray(record.points) ? record.points : [];
-  const candidate = record.center ?? record.at ?? record.p1 ?? points[0];
-  if (Array.isArray(candidate) && candidate.length >= 2 &&
-      typeof candidate[0] === "number" && typeof candidate[1] === "number") {
-    return { x: candidate[0], y: candidate[1] };
-  }
-  return { x: 0, y: 0 };
-}
-
-function EditorToolButton(props: {
-  mode: EditorMode;
-  active: EditorMode;
-  label: string;
-  icon: ComponentChildren;
-  onSelect: (mode: EditorMode) => void;
-}) {
-  return (
-    <button
-      type="button"
-      class={props.active === props.mode ? "icon-button is-active" : "icon-button"}
-      aria-label={props.label}
-      title={props.label}
-      aria-pressed={props.active === props.mode}
-      onClick={() => props.onSelect(props.mode)}
-    >
-      {props.icon}
-    </button>
-  );
-}
-
-function DraftOverlay(props: {
-  viewBox: ViewBox;
-  points: Array<[number, number]>;
-  snap: SnapCandidate | null;
-}) {
-  const points = props.points.map(([x, y]) => `${x},${-y}`).join(" ");
-  const snap = props.snap?.point;
-  const markerSize = props.viewBox.width / 180;
-  return (
-    <svg
-      class="draft-overlay"
-      viewBox={formatViewBox(props.viewBox)}
-      preserveAspectRatio="xMinYMin meet"
-      aria-hidden="true"
-    >
-      {props.points.length > 1 && (
-        <polyline points={points} fill="none" stroke="#007c89" stroke-width={markerSize / 4} />
-      )}
-      {props.points.map(([x, y], index) => (
-        <circle key={`${x}:${y}:${index}`} cx={x} cy={-y} r={markerSize / 3} fill="#007c89" />
-      ))}
-      {snap !== undefined && (
-        <g transform={`translate(${snap[0]} ${-snap[1]})`}>
-          <circle r={markerSize} fill="none" stroke="#d04a00" stroke-width={markerSize / 4} />
-          <path d={`M ${-markerSize} 0 H ${markerSize} M 0 ${-markerSize} V ${markerSize}`} stroke="#d04a00" stroke-width={markerSize / 4} />
-        </g>
-      )}
-    </svg>
-  );
-}
-
-function asCadPoint(value: unknown): [number, number] | null {
-  return Array.isArray(value) && value.length === 2 && value.every(n => typeof n === "number" && Number.isFinite(n)) ? value as [number, number] : null;
-}
-
-function newDraftEntityId(): string {
-  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-  let value = 0n;
-  for (const byte of crypto.getRandomValues(new Uint8Array(16))) value = (value << 8n) | BigInt(byte);
-  let encoded = "";
-  for (let i = 0; i < 26; i++) { encoded = alphabet[Number(value & 31n)] + encoded; value >>= 5n; }
-  return `ent_${encoded}`;
-}
-
-function dimensionReferences(value: unknown, entityId: string): boolean {
-  if (value === null || typeof value !== "object") return false;
-  if ("entity_id" in value && value.entity_id === entityId) return true;
-  return Object.values(value).some(child => dimensionReferences(child, entityId));
-}
-
-function entityVertices(entity: EditorEntity): [number, number][] {
-  if (entity.type === "line") return [asCadPoint(entity.p1), asCadPoint(entity.p2)].filter((p): p is [number, number] => p !== null);
-  if (entity.type === "polyline" && Array.isArray(entity.points)) return entity.points.map(asCadPoint).filter((p): p is [number, number] => p !== null);
-  return [];
-}
-
-function entityEditableInView(entity: EditorEntity, artifacts: Artifacts): boolean {
-  const layer = artifacts.layers.layers.find(layer => layer.id === entity.layer);
-  const group = artifacts.layers.groups.find(group => group.id === layer?.group);
-  return layer !== undefined && layer.visible && !layer.locked && group?.visible !== false && group?.locked !== true;
-}
-
-function offsetSide(entity: EditorEntity | undefined, point: [number, number]): number {
-  if (entity === undefined) return 1;
-  const center = asCadPoint(entity.center);
-  if (center !== null && typeof entity.radius === "number") return pointArrayDistance(center, point) >= entity.radius ? 1 : -1;
-  const vertices = entityVertices(entity);
-  if (entity.type === "polyline" && entity.closed === true && vertices.length > 2 && pointArrayDistance(vertices[0], vertices[vertices.length - 1]) > 1e-9) vertices.push(vertices[0]);
-  let best = Infinity, side = 1;
-  for (let i = 1; i < vertices.length; i++) {
-    const a = vertices[i - 1], b = vertices[i];
-    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
-    if (length2 === 0) continue;
-    const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2));
-    const distance = Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy);
-    if (distance < best) { best = distance; side = dx * (point[1] - a[1]) - dy * (point[0] - a[0]) >= 0 ? 1 : -1; }
-  }
-  return side;
-}
-
-
-function translateEditorEntity(entity: EditorEntity, delta: [number, number]): EditorEntity | null {
-  const result = structuredClone(entity);
-  const move = (point: [number, number]): [number, number] => [point[0] + delta[0], point[1] + delta[1]];
-  if (["line", "polyline"].includes(entity.type)) {
-    if (entity.type === "line") { result.p1 = move(asCadPoint(entity.p1)!); result.p2 = move(asCadPoint(entity.p2)!); }
-    else result.points = entityVertices(entity).map(move);
-    return result;
-  }
-  for (const field of ["at", "center"]) {
-    const point = asCadPoint(entity[field]);
-    if (point !== null) { result[field] = move(point); return result; }
-  }
-  return null;
-}
-
-type PropertyPath = Array<string | number>;
-
-function EntityPropertyEditor(props: {
-  entity: EditorEntity;
-  layers: LayerWorkspaceState;
-  pens: string[];
-  message: string;
-  onReplace: (entity: EditorEntity) => void;
-  onTranslate: (delta: [number, number], duplicate: boolean) => void;
-  onDelete: () => void;
-}) {
-  const [draft, setDraft] = useState<EditorEntity>(() => structuredClone(props.entity));
-  const [dx, setDx] = useState(0);
-  const [dy, setDy] = useState(0);
-  const layer = props.layers.layers.find((candidate) => candidate.id === props.entity.layer);
-  const group = props.layers.groups.find((candidate) => candidate.id === (layer?.group ?? "default"));
-  const editable = layer?.visible !== false && layer?.locked !== true && group?.visible !== false && group?.locked !== true;
-  const leaves = editableLeaves(draft);
-
-  useEffect(() => {
-    setDraft(structuredClone(props.entity));
-  }, [props.entity]);
-
-  function update(path: PropertyPath, value: unknown) {
-    setDraft((current) => setPathValue(current, path, value));
-  }
-
-  return (
-    <section class="entity-editor" aria-label="Entity properties">
-      <h3>{draft.type} properties</h3>
-      <label class="property-row">
-        <span>layer</span>
-        <select value={draft.layer} disabled={!editable} onChange={(event) => update(["layer"], event.currentTarget.value)}>
-          {props.layers.layers.map((candidate) => (
-            <option value={candidate.id} key={candidate.id}>{candidate.name}</option>
-          ))}
-        </select>
-      </label>
-      <label class="property-row">
-        <span>pen</span>
-        <select value={draft.pen ?? ""} disabled={!editable} onChange={(event) => update(["pen"], event.currentTarget.value || null)}>
-          <option value="">Layer default</option>
-          {props.pens.map((pen) => <option value={pen} key={pen}>{pen}</option>)}
-        </select>
-      </label>
-      {leaves.map((leaf) => (
-        <label class="property-row" key={leaf.path.join(".")}>
-          <span>{leaf.path.join(".")}</span>
-          {typeof leaf.value === "boolean" ? (
-            <input type="checkbox" checked={leaf.value} disabled={!editable} onChange={(event) => update(leaf.path, event.currentTarget.checked)} />
-          ) : (
-            <input
-              type={typeof leaf.value === "number" ? "number" : "text"}
-              step={typeof leaf.value === "number" ? "any" : undefined}
-              value={leaf.value === null ? "" : String(leaf.value)}
-              disabled={!editable}
-              onInput={(event) => {
-                const value = typeof leaf.value === "number"
-                  ? Number(event.currentTarget.value)
-                  : event.currentTarget.value;
-                update(leaf.path, value);
-              }}
-            />
-          )}
-        </label>
-      ))}
-      <div class="entity-actions">
-        <button type="button" disabled={!editable} onClick={() => props.onReplace(draft)}>Apply</button>
-        <button type="button" disabled={!editable} onClick={props.onDelete}>Delete</button>
-      </div>
-      <div class="translate-controls">
-        <label>dx<input type="number" step="any" value={dx} onInput={(event) => setDx(Number(event.currentTarget.value))} /></label>
-        <label>dy<input type="number" step="any" value={dy} onInput={(event) => setDy(Number(event.currentTarget.value))} /></label>
-        <button type="button" disabled={!editable} onClick={() => props.onTranslate([dx, dy], false)}>Move</button>
-        <button type="button" disabled={!editable} onClick={() => props.onTranslate([dx, dy], true)}>Copy</button>
-      </div>
-      {props.message !== "" && <p class="editor-message">{props.message}</p>}
-    </section>
-  );
-}
-
-function editableLeaves(entity: EditorEntity): Array<{ path: PropertyPath; value: string | number | boolean | null }> {
-  const output: Array<{ path: PropertyPath; value: string | number | boolean | null }> = [];
-  const ignored = new Set(["schema_version", "id", "type", "layer", "pen"]);
-  function visit(value: unknown, path: PropertyPath) {
-    if (path.length === 1 && ignored.has(String(path[0]))) {
-      return;
-    }
-    if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-      output.push({ path, value });
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach((item, index) => visit(item, [...path, index]));
-      return;
-    }
-    if (typeof value === "object") {
-      Object.entries(value as Record<string, unknown>).forEach(([key, item]) => visit(item, [...path, key]));
-    }
-  }
-  Object.entries(entity).forEach(([key, value]) => visit(value, [key]));
-  return output;
-}
-
-function setPathValue(entity: EditorEntity, path: PropertyPath, value: unknown): EditorEntity {
-  const next = structuredClone(entity) as Record<string, unknown>;
-  let target: Record<string | number, unknown> | unknown[] = next;
-  path.slice(0, -1).forEach((segment) => {
-    target = (target as Record<string | number, Record<string | number, unknown> | unknown[]>)[segment];
-  });
-  (target as Record<string | number, unknown>)[path[path.length - 1]] = value;
-  return next as EditorEntity;
-}
-
-function LayerWorkspace(props: {
-  state: LayerWorkspaceState;
-  canPersist: boolean;
-  canRestore: boolean;
-  onChange: (
-    next: LayerWorkspaceState,
-    patch: LayerRulesPatch,
-    rememberVisibility?: boolean,
-  ) => void | Promise<void>;
-  onRestore: () => void | Promise<void>;
-}) {
-  const { state, canPersist, canRestore, onChange, onRestore } = props;
-  const [query, setQuery] = useState("");
-  const [usedOnly, setUsedOnly] = useState(true);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
-  const normalizedQuery = query.trim().toLowerCase();
-
-  function layersForGroup(groupId: string) {
-    return state.layers.filter((layer) => (layer.group ?? "default") === groupId);
-  }
-
-  function toggleGroupExpanded(groupId: string) {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(groupId)) next.delete(groupId);
-      else next.add(groupId);
-      return next;
-    });
-  }
-
-  function setLayerVisible(layerId: string, visible: boolean) {
-    const next = {
-      ...state,
-      layers: state.layers.map((layer) => (layer.id === layerId ? { ...layer, visible } : layer)),
-    };
-    void onChange(next, { expectedRevision: state.revision, layers: [{ id: layerId, visible }] });
-  }
-
-  function setLayerLocked(layerId: string, locked: boolean) {
-    const next = {
-      ...state,
-      layers: state.layers.map((layer) => (layer.id === layerId ? { ...layer, locked } : layer)),
-    };
-    void onChange(next, { expectedRevision: state.revision, layers: [{ id: layerId, locked }] });
-  }
-
-  function setGroupVisible(groupId: string, visible: boolean) {
-    const isSyntheticDefault = groupId === "default" && state.layers.every((layer) => !layer.group);
-    const childIds = isSyntheticDefault
-      ? new Set(layersForGroup(groupId).map((layer) => layer.id))
-      : new Set<string>();
-    const next = {
-      ...state,
-      groups: state.groups.map((group) => (group.id === groupId ? { ...group, visible } : group)),
-      layers: state.layers.map((layer) =>
-        childIds.has(layer.id) ? { ...layer, visible } : layer,
-      ),
-    };
-    void onChange(next, {
-      expectedRevision: state.revision,
-      groups: isSyntheticDefault ? [] : [{ id: groupId, visible }],
-      layers: Array.from(childIds, (id) => ({ id, visible })),
-    });
-  }
-
-  function setGroupLocked(groupId: string, locked: boolean) {
-    const isSyntheticDefault = groupId === "default" && state.layers.every((layer) => !layer.group);
-    const childIds = isSyntheticDefault
-      ? new Set(layersForGroup(groupId).map((layer) => layer.id))
-      : new Set<string>();
-    const next = {
-      ...state,
-      groups: state.groups.map((group) => (group.id === groupId ? { ...group, locked } : group)),
-      layers: state.layers.map((layer) =>
-        childIds.has(layer.id) ? { ...layer, locked } : layer,
-      ),
-    };
-    void onChange(next, {
-      expectedRevision: state.revision,
-      groups: isSyntheticDefault ? [] : [{ id: groupId, locked }],
-      layers: Array.from(childIds, (id) => ({ id, locked })),
-    });
-  }
-
-  function isolateLayer(layerId: string) {
-    const updates = state.layers.map((layer) => ({ id: layer.id, visible: layer.id === layerId }));
-    const next = {
-      ...state,
-      groups: state.groups.map((group) => ({
-        ...group,
-        visible: layersForGroup(group.id).some((layer) => layer.id === layerId),
-      })),
-      layers: state.layers.map((layer) => ({ ...layer, visible: layer.id === layerId })),
-    };
-    void onChange(
-      next,
-      {
-        expectedRevision: state.revision,
-        layers: updates,
-        groups: next.groups.map((group) => ({ id: group.id, visible: group.visible })),
-      },
-      true,
-    );
-  }
-
-  return (
-    <section class="layer-workspace" aria-label="Layers">
-      <div class="layer-heading">
-        <h2>
-          <Layers3 size={17} aria-hidden="true" />
-          Layers
-        </h2>
-        <button
-          type="button"
-          class="icon-button compact"
-          title="Restore visibility"
-          aria-label="Restore visibility"
-          disabled={!canRestore || !canPersist}
-          onClick={() => void onRestore()}
-        >
-          <RotateCcw size={15} aria-hidden="true" />
-        </button>
-      </div>
-      <div class="layer-filters">
-        <input
-          type="search"
-          value={query}
-          placeholder="Filter layers"
-          aria-label="Filter layers"
-          onInput={(event) => setQuery(event.currentTarget.value)}
-        />
-        <label>
-          <input
-            type="checkbox"
-            checked={usedOnly}
-            onChange={(event) => setUsedOnly(event.currentTarget.checked)}
-          />
-          Used only
-        </label>
-      </div>
-      <div class="layer-groups">
-        {state.groups.map((group) => {
-          const layers = layersForGroup(group.id).filter((layer) => {
-            if (usedOnly && layer.used_entity_count === 0) return false;
-            if (normalizedQuery === "") return true;
-            return `${layer.id} ${layer.name}`.toLowerCase().includes(normalizedQuery);
-          });
-          if (layers.length === 0 && (usedOnly || normalizedQuery !== "")) return null;
-          const isCollapsed = collapsed.has(group.id);
-          return (
-            <section class="layer-group" key={group.id}>
-              <div class="layer-group-row">
-                <button
-                  type="button"
-                  class="icon-button compact"
-                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${group.name}`}
-                  onClick={() => toggleGroupExpanded(group.id)}
-                >
-                  {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                </button>
-                <button
-                  type="button"
-                  class="icon-button compact"
-                  aria-label={`${group.visible ? "Hide" : "Show"} group ${group.name}`}
-                  disabled={!canPersist}
-                  onClick={() => setGroupVisible(group.id, !group.visible)}
-                >
-                  {group.visible ? <Eye size={15} /> : <EyeOff size={15} />}
-                </button>
-                <strong title={`1/${group.scale_denominator}`}>{group.name}</strong>
-                <button
-                  type="button"
-                  class="icon-button compact layer-lock"
-                  aria-label={`${group.locked ? "Unlock" : "Lock"} group ${group.name}`}
-                  disabled={!canPersist}
-                  onClick={() => setGroupLocked(group.id, !group.locked)}
-                >
-                  {group.locked ? <Lock size={14} /> : <Unlock size={14} />}
-                </button>
-              </div>
-              {!isCollapsed && (
-                <div class="layer-list">
-                  {layers.map((layer) => (
-                    <div class={state.active_layer === layer.id ? "layer-row is-active" : "layer-row"} key={layer.id}>
-                      <button
-                        type="button"
-                        class="icon-button compact"
-                        aria-label={`${layer.visible ? "Hide" : "Show"} ${layer.name}`}
-                        disabled={!canPersist}
-                        onClick={() => setLayerVisible(layer.id, !layer.visible)}
-                      >
-                        {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        class="layer-name"
-                        title={layer.id}
-                        disabled={!canPersist}
-                        onClick={() =>
-                          void onChange(
-                            { ...state, active_layer: layer.id },
-                            { expectedRevision: state.revision, activeLayer: layer.id },
-                          )
-                        }
-                      >
-                        <span>{layer.name}</span>
-                        <small>{layer.used_entity_count}</small>
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-button compact"
-                        aria-label={`Isolate ${layer.name}`}
-                        title="Isolate layer"
-                        disabled={!canPersist}
-                        onClick={() => isolateLayer(layer.id)}
-                      >
-                        <ScanSearch size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-button compact"
-                        aria-label={`${layer.locked ? "Unlock" : "Lock"} ${layer.name}`}
-                        disabled={!canPersist}
-                        onClick={() => setLayerLocked(layer.id, !layer.locked)}
-                      >
-                        {layer.locked ? <Lock size={14} /> : <Unlock size={14} />}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function ProjectSetupDialog(props: {
-  mode: ProjectSetupMode;
-  busy: boolean;
-  drawingNames: string[];
-  onCancel: () => void;
-  onChooseParent: () => Promise<string | null>;
-  onSubmit: (values: {
-    parentDir: string;
-    folderName: string;
-    projectName: string;
-    drawing: string;
-    paper: string;
-    orientation: "landscape" | "portrait";
-    scaleDenominator: number;
-    sourceDrawing: string;
-  }) => void | Promise<void>;
-}) {
-  const { mode, busy, drawingNames, onCancel, onChooseParent, onSubmit } = props;
-  const [parentDir, setParentDir] = useState("");
-  const [folderName, setFolderName] = useState("my-cad-project");
-  const [projectName, setProjectName] = useState("My CAD Project");
-  const [drawing, setDrawing] = useState(mode === "new" ? "plan" : "new-drawing");
-  const [paper, setPaper] = useState("A3");
-  const [orientation, setOrientation] = useState<"landscape" | "portrait">("landscape");
-  const [scaleDenominator, setScaleDenominator] = useState(100);
-  const [sourceDrawing, setSourceDrawing] = useState(drawingNames[0] ?? "");
-  const title = mode === "new" ? "New Project" : mode === "add" ? "Add Drawing" : "Duplicate Drawing";
-  const valid = drawing.trim() !== ""
-    && (mode !== "new" || (parentDir !== "" && folderName.trim() !== "" && projectName.trim() !== ""))
-    && (mode !== "duplicate" || sourceDrawing !== "");
-
-  return (
-    <div class="dialog-backdrop" role="presentation">
-      <section class="export-dialog project-setup-dialog" role="dialog" aria-modal="true" aria-labelledby="project-setup-title">
-        <header>
-          <div>
-            <p class="eyebrow">Canonical CAD source</p>
-            <h2 id="project-setup-title">{title}</h2>
-          </div>
-          <button type="button" class="tool-button" disabled={busy} onClick={onCancel}>Close</button>
-        </header>
-        {mode === "new" && (
-          <>
-            <label class="field-label">
-              Parent folder
-              <span class="folder-picker-row">
-                <input value={parentDir} readOnly placeholder="Choose a folder" />
-                <button type="button" class="tool-button" disabled={busy} onClick={() => void onChooseParent().then((path) => path !== null && setParentDir(path))}>Choose</button>
-              </span>
-            </label>
-            <label class="field-label">Project folder<input value={folderName} onInput={(event) => setFolderName(event.currentTarget.value)} /></label>
-            <label class="field-label">Project name<input value={projectName} onInput={(event) => setProjectName(event.currentTarget.value)} /></label>
-          </>
-        )}
-        {mode === "duplicate" && (
-          <label class="field-label">Source drawing<select value={sourceDrawing} onChange={(event) => setSourceDrawing(event.currentTarget.value)}>{drawingNames.map((name) => <option value={name} key={name}>{name}</option>)}</select></label>
-        )}
-        <label class="field-label">New drawing name<input value={drawing} onInput={(event) => setDrawing(event.currentTarget.value)} /></label>
-        {mode !== "duplicate" && (
-          <div class="template-grid">
-            <label class="field-label">Paper<select value={paper} onChange={(event) => setPaper(event.currentTarget.value)}><option>A3</option><option>A4</option></select></label>
-            <label class="field-label">Orientation<select value={orientation} onChange={(event) => setOrientation(event.currentTarget.value as "landscape" | "portrait")}><option value="landscape">Landscape</option><option value="portrait">Portrait</option></select></label>
-            <label class="field-label">Scale<select value={scaleDenominator} onChange={(event) => setScaleDenominator(Number(event.currentTarget.value))}>{[20, 50, 100, 200].map((value) => <option value={value} key={value}>1:{value}</option>)}</select></label>
-          </div>
-        )}
-        <footer>
-          <button type="button" class="tool-button primary" disabled={busy || !valid} onClick={() => void onSubmit({ parentDir, folderName, projectName, drawing, paper, orientation, scaleDenominator, sourceDrawing })}>
-            <FilePlus2 size={16} aria-hidden="true" />
-            {busy ? "Working" : title}
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-}
-
-function ExportJwwDialog(props: {
-  drawingNames: string[];
-  busy: boolean;
-  report: ExportReport | null;
-  onCancel: () => void;
-  onExport: (drawing: string, allowLossy: boolean) => void | Promise<void>;
-}) {
-  const { drawingNames, busy, report, onCancel, onExport } = props;
-  const [drawing, setDrawing] = useState(drawingNames[0] ?? "");
-  const [allowLossy, setAllowLossy] = useState(false);
-  return (
-    <div class="dialog-backdrop" role="presentation">
-      <section class="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title">
-        <header>
-          <div>
-            <p class="eyebrow">Experimental</p>
-            <h2 id="export-title">Export JWW</h2>
-          </div>
-          <button type="button" class="tool-button" disabled={busy} onClick={onCancel}>Close</button>
-        </header>
-        <label class="field-label">
-          Drawing
-          <select value={drawing} onChange={(event) => setDrawing(event.currentTarget.value)}>
-            {drawingNames.map((name) => <option value={name} key={name}>{name}</option>)}
-          </select>
-        </label>
-        <label class="checkbox-row">
-          <input type="checkbox" checked={allowLossy} onChange={(event) => setAllowLossy(event.currentTarget.checked)} />
-          Allow lossy export
-        </label>
-        {report?.status === "blocked" && (
-          <div class="export-issues">
-            <strong>{report.blockers.length} blocker(s)</strong>
-            {report.blockers.map((issue, index) => (
-              <p key={`${issue.code}-${index}`}><code>{issue.code}</code> {issue.message}</p>
-            ))}
-          </div>
-        )}
-        <footer>
-          <button
-            type="button"
-            class="tool-button primary"
-            disabled={busy || drawing === ""}
-            onClick={() => void onExport(drawing, allowLossy)}
-          >
-            <FileOutput size={16} aria-hidden="true" />
-            {busy ? "Exporting" : "Choose Destination"}
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-}
-
-function PanelHeader(props: {
-  artifacts: Artifacts | null;
-  importMessage: string;
-  liveReviewState: LiveReviewState;
-  loadState: LoadState;
-  projectState: ProjectState | null;
-}) {
-  const { artifacts, importMessage, liveReviewState, loadState, projectState } = props;
-  const status = artifacts === null ? loadState : `${artifacts.check.status} / ${artifacts.diff.status}`;
-  return (
-    <div class="panel-header">
-      <div>
-        <p class="eyebrow">Project navigator</p>
-        <h1>{projectState?.project_name ?? artifacts?.currentDrawing ?? "CAD workspace"}</h1>
-        {projectState !== null && <p class="project-path">{projectState.project_path}</p>}
-        {importMessage !== "" && <p class="warning-line">{importMessage}</p>}
-        {projectState?.jww_edit_capability === "mapped_v600" && (
-          <p class="success-line">JWW v600 record mapping verified; compatible edits can be saved</p>
-        )}
-        {projectState?.jww_compatibility_state === "editable_lossless"
-          && projectState.jww_edit_capability !== "mapped_v600" && (
-          <p class="warning-line">JWW original verified; this import is exact-extraction only</p>
-        )}
-        {projectState?.jww_compatibility_state != null
-          && projectState.jww_compatibility_state !== "editable_lossless" && (
-          <p class="warning-line">
-            JWW preserved read-only: {projectState.jww_compatibility_reason ?? "unsupported compatibility state"}
-          </p>
-        )}
-        {liveReviewState.status === "error" && (
-          <p class="warning-line">Live review: {liveReviewState.message ?? "unknown error"}</p>
-        )}
-      </div>
-      <span class="status-chip">{status}</span>
-    </div>
-  );
-}
-
-function AiContextStatusLine(props: { state: AiContextState }) {
-  const { state } = props;
-  if (state.status === "ready") {
-    return (
-      <p class="success-line" title={state.markdown_path ?? undefined}>
-        <CheckCircle2 size={16} aria-hidden="true" />
-        AI Context: ready
-      </p>
-    );
-  }
-  if (state.status === "error") {
-    return <p class="warning-line">AI Context: write failed: {state.message ?? "unknown error"}</p>;
-  }
-  return <p class="context-idle">AI Context: no entity selected</p>;
-}
-
-function LiveReviewStatus(props: { state: LiveReviewState }) {
-  const { state } = props;
-  const label = `Live: ${state.status}`;
-  const icon =
-    state.status === "watching" ? (
-      <CheckCircle2 size={15} aria-hidden="true" />
-    ) : state.status === "error" ? (
-      <AlertTriangle size={15} aria-hidden="true" />
-    ) : (
-      <RefreshCw
-        size={15}
-        class={state.status === "refreshing" ? "is-spinning" : undefined}
-        aria-hidden="true"
-      />
-    );
-  return (
-    <span
-      class={`live-review-status is-${state.status}`}
-      title={state.message}
-      aria-live="polite"
-    >
-      {icon}
-      {label}
-    </span>
-  );
-}
-
-function ResultPanel(props: {
-  artifacts: Artifacts;
-  selectedEntityId: string;
-  onSelectEntity: (entityId: string, focus: boolean) => void;
-  canEditComments: boolean;
-  onCreateComment: () => void;
-  onToggleCommentStatus: (comment: CommentRecord) => void;
-}) {
-  const {
-    artifacts,
-    selectedEntityId,
-    onSelectEntity,
-    canEditComments,
-    onCreateComment,
-    onToggleCommentStatus,
-  } = props;
-  return (
-    <div class="result-stack">
-      <section class="result-section">
-        <h2>
-          <FileJson2 size={17} aria-hidden="true" />
-          Diff
-        </h2>
-        {artifacts.comparison !== undefined && <p class="row-note snapshot-identity">
-          {artifacts.comparison.base.revision} ({artifacts.comparison.base.snapshot_blake3.slice(0, 8)})
-          {" → "}{artifacts.comparison.head.revision} ({artifacts.comparison.head.snapshot_blake3.slice(0, 8)})
-        </p>}
-        {artifacts.diffUnavailable !== undefined && (
-          <p class="warning-line">{artifacts.diffUnavailable}</p>
-        )}
-        <div class="result-list">
-          {artifacts.diff.changes.map((change) => (
-            <button
-              type="button"
-              class={
-                selectedEntityId === change.entity_id
-                  ? `result-row ${change.kind} is-selected`
-                  : `result-row ${change.kind}`
-              }
-              key={change.entity_id}
-              onClick={() => onSelectEntity(change.entity_id, true)}
-            >
-              <span class="row-kind">{change.kind}</span>
-              <span class="entity-id">{change.entity_id}</span>
-              <span class="row-note">{formatReasons(change.reasons)}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section class="result-section">
-        <h2>
-          <AlertTriangle size={17} aria-hidden="true" />
-          Check
-        </h2>
-        {artifacts.check.diagnostics.length === 0 ? (
-          <p class="success-line">
-            <CheckCircle2 size={16} aria-hidden="true" />
-            No diagnostics
-          </p>
-        ) : (
-          <div class="result-list">
-            {artifacts.check.diagnostics.map((diagnostic) => (
-              <button
-                type="button"
-                class="result-row diagnostic"
-                key={`${diagnostic.code}-${diagnostic.file ?? "project"}-${diagnostic.line ?? 0}`}
-                onClick={() => {
-                  if (diagnostic.entity_id !== undefined) {
-                    onSelectEntity(diagnostic.entity_id, true);
-                  }
-                }}
-              >
-                <span class="row-kind">{diagnostic.severity}</span>
-                <span class="entity-id">{diagnostic.entity_id ?? diagnostic.code}</span>
-                <span class="row-note">{diagnostic.message}</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section class="result-section">
-        <h2>
-          Comments
-          {canEditComments && selectedEntityId !== "" && (
-            <button type="button" class="icon-button" onClick={onCreateComment} aria-label="Add comment">
-              <Plus size={15} aria-hidden="true" />
-            </button>
-          )}
-        </h2>
-        <div class="comment-list">
-          {artifacts.comments.map((comment) => (
-            <div
-              class="comment-row"
-              key={comment.id}
-            >
-              <button
-                type="button"
-                class="comment-select-button"
-                onClick={() => {
-                  const entityId = comment.entity_ids[0] ?? "";
-                  if (entityId !== "") {
-                    onSelectEntity(entityId, true);
-                  }
-                }}
-              >
-                <span>{comment.text}</span>
-                <span class="comment-version">{commentVersionLabel(comment.binding_state ?? 'unbound')}</span>
-              </button>
-              <small>
-                {comment.status}
-                {canEditComments && (
-                  <button
-                    type="button"
-                    class="comment-status-button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onToggleCommentStatus(comment);
-                    }}
-                  >
-                    {comment.status === "resolved" ? "Reopen" : "Resolve"}
-                  </button>
-                )}
-              </small>
-            </div>
-          ))}
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function EntityDetails(props: {
-  entityId: string;
-  summary: {
-    diagnostics: CheckDiagnostic[];
-    changes: DiffChange[];
-    comments: CommentRecord[];
-  };
-}) {
-  const { entityId, summary } = props;
-  return (
-    <div class="detail-stack">
-      <code>{entityId}</code>
-      <section>
-        <h3>Diff</h3>
-        {summary.changes.length === 0 ? (
-          <p class="muted">No diff entry.</p>
-        ) : (
-          summary.changes.map((change) => (
-            <p class="detail-line" key={`${change.entity_id}-${change.kind}`}>
-              <strong>{change.kind}</strong>
-              <span>{formatReasons(change.reasons)}</span>
-            </p>
-          ))
-        )}
-      </section>
-      <section>
-        <h3>Check</h3>
-        {summary.diagnostics.length === 0 ? (
-          <p class="muted">No diagnostics.</p>
-        ) : (
-          summary.diagnostics.map((diagnostic) => (
-            <p class="detail-line" key={`${diagnostic.code}-${diagnostic.line ?? 0}`}>
-              <strong>{diagnostic.code}</strong>
-              <span>{diagnostic.message}</span>
-            </p>
-          ))
-        )}
-      </section>
-      <section>
-        <h3>Comments</h3>
-        {summary.comments.length === 0 ? (
-          <p class="muted">No comments.</p>
-        ) : (
-          summary.comments.map((comment) => (
-            <p class="detail-line" key={comment.id}>
-              <strong>{comment.status}</strong>
-              <span class="comment-version">{commentVersionLabel(comment.binding_state ?? 'unbound')}</span>
-              <span>{comment.text}</span>
-            </p>
-          ))
-        )}
-      </section>
-    </div>
-  );
-}
-
-async function loadArtifacts(): Promise<Artifacts> {
-  const [sheetSvg, diffSvg, checkValue, diffValue, commentsText] = await Promise.all([
-    fetchText(paths.sheetSvg),
-    fetchText(paths.diffSvg),
-    fetchJson(paths.check),
-    fetchJson(paths.diff),
-    fetchText(paths.comments),
-  ]);
-  const safeSheetSvg = sanitizeSvg(sheetSvg);
-  return {
-    sheetSvg: safeSheetSvg,
-    diffSvg: sanitizeSvg(diffSvg),
-    check: parseCheckReport(checkValue),
-    diff: parseDiffReport(diffValue),
-    comments: parseComments(commentsText),
-    commentsRevision: "",
-    layers: layerWorkspaceFromSvg(safeSheetSvg),
-    drawingNames: ["plan_1f"],
-    currentDrawing: "plan_1f",
-    editor: {
-      drawing: "plan_1f",
-      revision: "web",
-      entities: [],
-      text_styles: [],
-      dimension_styles: [],
-      pens: [],
-      fills: [],
-    },
-    blocks: [],
-    layouts: [],
-  };
-}
-
-function layerWorkspaceFromSvg(svgText: string): LayerWorkspaceState {
-  const document = new DOMParser().parseFromString(svgText, "image/svg+xml");
-  if (document.querySelector("parsererror") !== null) {
-    return emptyLayerWorkspace;
-  }
-  const counts = new Map<string, number>();
-  document.querySelectorAll("[data-entity-id][data-layer]").forEach((element) => {
-    const layer = element.getAttribute("data-layer");
-    if (layer !== null && layer !== "") {
-      counts.set(layer, (counts.get(layer) ?? 0) + 1);
-    }
-  });
-  return {
-    revision: "web-artifact",
-    active_layer: null,
-    groups: [
-      {
-        id: "default",
-        name: "Default",
-        order: 0,
-        scale_denominator: 1,
-        visible: true,
-        locked: false,
-      },
-    ],
-    layers: Array.from(counts.entries())
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([id, used], order) => ({
-        id,
-        name: id,
-        group: "default",
-        order,
-        visible: true,
-        locked: false,
-        printable: true,
-        used_entity_count: used,
-      })),
-  };
-}
-
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-function viewBoxCenter(viewBox: ViewBox): Point {
-  return {
-    x: viewBox.minX + viewBox.width / 2,
-    y: viewBox.minY + viewBox.height / 2,
-  };
-}
-
-function pointsToBBox(first: Point, second: Point): BBox {
-  return {
-    minX: Math.min(first.x, second.x),
-    minY: Math.min(first.y, second.y),
-    maxX: Math.max(first.x, second.x),
-    maxY: Math.max(first.y, second.y),
-  };
-}
-
-function pointDistance(first: Point, second: Point): number {
-  return Math.hypot(second.x - first.x, second.y - first.y);
-}
-
-function pointArrayDistance(first: [number, number], second: [number, number]): number {
-  return Math.hypot(second[0] - first[0], second[1] - first[1]);
-}
-
-function pointAngle(center: [number, number], point: [number, number]): number {
-  return (Math.atan2(point[1] - center[1], point[0] - center[0]) * 180) / Math.PI;
-}
-
-function signedLineOffset(
-  first: [number, number],
-  second: [number, number],
-  point: [number, number],
-): number {
-  const dx = second[0] - first[0];
-  const dy = second[1] - first[1];
-  const length = Math.hypot(dx, dy);
-  return length === 0 ? 0 : ((point[0] - first[0]) * -dy + (point[1] - first[1]) * dx) / length;
-}
-
-function parseSvgViewBox(svgText: string | undefined): ViewBox | null {
-  if (svgText === undefined) {
-    return null;
-  }
-  const document = new DOMParser().parseFromString(svgText, "image/svg+xml");
-  if (document.querySelector("parsererror") !== null) {
-    return null;
-  }
-  return parseViewBox(document.documentElement.getAttribute("viewBox"));
-}
-
-function sameViewBox(left: ViewBox, right: ViewBox): boolean {
-  return (
-    left.minX === right.minX &&
-    left.minY === right.minY &&
-    left.width === right.width &&
-    left.height === right.height
-  );
-}
-
-
-async function fetchText(path: string): Promise<string> {
-  const response = await fetch(path);
-  if (!response.ok) {
-    throw new Error(`${path} returned ${response.status}`);
-  }
-  return response.text();
-}
-
-async function fetchJson(path: string): Promise<unknown> {
-  const response = await fetch(path);
-  if (!response.ok) {
-    throw new Error(`${path} returned ${response.status}`);
-  }
-  return response.json();
-}
-
-function parseCheckReport(value: unknown): CheckReport {
-  if (!isRecord(value)) {
-    throw new Error("check.json is not an object");
-  }
-  return {
-    schema_version: readString(value.schema_version),
-    status: readString(value.status),
-    diagnostics: readArray(value.diagnostics).map(parseCheckDiagnostic),
-  };
-}
-
-function parseCheckDiagnostic(value: unknown): CheckDiagnostic {
-  if (!isRecord(value)) {
-    throw new Error("diagnostic is not an object");
-  }
-  return {
-    code: readString(value.code),
-    message: readString(value.message),
-    severity: readString(value.severity),
-    file: readOptionalString(value.file),
-    line: readOptionalNumber(value.line),
-    entity_id: readOptionalString(value.entity_id),
-    field: readOptionalString(value.field),
-  };
-}
-
-function parseDiffReport(value: unknown): DiffReport {
-  if (!isRecord(value)) {
-    throw new Error("diff.json is not an object");
-  }
-  return {
-    schema_version: readString(value.schema_version),
-    status: readString(value.status),
-    changes: readArray(value.changes).map(parseDiffChange),
-    warnings: readArray(value.warnings).map(parseDiffWarning),
-    configuration_changes: Array.isArray(value.configuration_changes)
-      ? value.configuration_changes.map((change) => {
-        if (!isRecord(change)) throw new Error("configuration change is not an object");
-        return {
-          path: readString(change.path),
-          kind: readString(change.kind) as "added" | "removed" | "modified",
-          before: change.before,
-          after: change.after,
-        };
-      })
-      : [],
-  };
-}
-
-function parseDiffChange(value: unknown): DiffChange {
-  if (!isRecord(value)) {
-    throw new Error("diff change is not an object");
-  }
-  return {
-    entity_id: readString(value.entity_id),
-    drawing: readString(value.drawing),
-    kind: readString(value.kind),
-    reasons: readArray(value.reasons).map(readString),
-  };
-}
-
-function parseDiffWarning(value: unknown): DiffWarning {
-  if (!isRecord(value)) {
-    throw new Error("diff warning is not an object");
-  }
-  return {
-    kind: readString(value.kind),
-    entity_ids: readArray(value.entity_ids).map(readString),
-    drawing: readString(value.drawing),
-    message: readString(value.message),
-  };
-}
-
-function parseComments(text: string): CommentRecord[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => parseComment(JSON.parse(line)));
-}
-
-function parseComment(value: unknown): CommentRecord {
-  if (!isRecord(value)) {
-    throw new Error("comment is not an object");
-  }
-  return {
-    id: readString(value.id),
-    drawing: readString(value.drawing),
-    entity_ids: readArray(value.entity_ids).map(readString),
-    text: readString(value.text),
-    status: readString(value.status),
-    binding_state: isRecord(value.binding) ? 'invalid' : 'unbound',
-  };
-}
-
-function commentVersionLabel(state: NonNullable<CommentRecord['binding_state']>): string {
-  return {unbound:'Original version unrecorded',current:'Original entity unchanged',entity_changed:'Entity changed since comment',entity_deleted:'Original entity deleted',entity_moved:'Original entity moved to another drawing',source_changed:'Canonical source changed; review context',invalid:'Version metadata could not be verified'}[state];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readArray(value: unknown): unknown[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value;
-}
-
-function readString(value: unknown): string {
-  if (typeof value !== "string") {
-    return "";
-  }
-  return value;
-}
-
-function readOptionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function readOptionalNumber(value: unknown): number | undefined {
-  return typeof value === "number" ? value : undefined;
-}
-
-function formatReasons(reasons: string[]): string {
-  if (reasons.length === 0) {
-    return "no semantic reason";
-  }
-  return reasons.join(", ");
 }
 
 function importWarningMessage(projectState: ProjectState): string {

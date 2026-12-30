@@ -8,6 +8,10 @@ license.workspace = true
 name = "cadc"
 path = "src/main.rs"
 
+[features]
+default = ["massing"]
+massing = ["cad-toolkit/massing"]
+
 [dependencies]
 resvg.workspace = true
 schemars.workspace = true
@@ -28,7 +32,6 @@ cad-render-pdf.workspace = true
 clap.workspace = true
 miette.workspace = true
 serde_json.workspace = true
-serde.workspace = true
 tempfile.workspace = true
 rustix.workspace = true
 

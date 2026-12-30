@@ -45,3 +45,14 @@ test("selects the revision owned by each edit target", () => {
     layouts,
   )).toBeNull();
 });
+
+import { historyDisposition } from "../../src/drawing-history";
+
+test("history replies cannot update a different project, drawing or newer snapshot", () => {
+  const original = {project: "/house", drawing: "plan", sequence: 1};
+  expect(historyDisposition(original, original)).toBe("apply");
+  expect(historyDisposition(original, null)).toBe("ignore");
+  expect(historyDisposition(original, {...original, project:"/other"})).toBe("ignore");
+  expect(historyDisposition(original, {...original, drawing:"section"})).toBe("ignore");
+  expect(historyDisposition(original, {...original, sequence:2})).toBe("refresh");
+});

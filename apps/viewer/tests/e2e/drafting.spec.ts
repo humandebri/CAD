@@ -149,7 +149,7 @@ test("vertical dimension placement and midpoint association reach the edit reque
 test("print preview requests PDF output rather than showing the editing sheet", async ({ page }) => {
   const root = resolve(import.meta.dirname, "../../../..");
   const output = test.info().outputPath("preview.pdf");
-  execFileSync(resolve(root, "target/debug/cadc"), ["export-pdf", resolve(root, "examples/cad-acceptance"), "--drawing", "acceptance", "--out", output]);
+  execFileSync(resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "debug/cadc"), ["export-pdf", resolve(root, "examples/cad-acceptance"), "--drawing", "acceptance", "--out", output]);
   await openDraftingHarness(page, false, Array.from(readFileSync(output)));
   await page.locator(".drawing-stage [data-entity-id]").first().dispatchEvent("click");
   await expect(page.locator(".drawing-stage .is-selected")).toHaveCount(1);
