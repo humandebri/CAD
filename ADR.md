@@ -1,5 +1,7 @@
 # CAD Architecture Decisions
 
+> **注記**: 本文書は 2026-07-08 時点の初期設計判断（当時は Schema `0.2` 基準）を記録した歴史的 ADR です。現行の Schema `0.3` 仕様・アーキテクチャ全体像は [`README.md`](README.md) および [`SOURCE_FORMAT.md`](SOURCE_FORMAT.md) を参照してください。
+
 Status: accepted
 
 Date: 2026-07-08
