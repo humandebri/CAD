@@ -21,6 +21,7 @@
 | [設計判断](../ADR.md) | モデル、境界形式、編集・履歴、実装構成 |
 | [CAD作図スキル](../.agents/skills/cad-drafting/SKILL.md) | 正本を直接編集する作図手順 |
 | [CADレビュースキル](../.agents/skills/cad-review/SKILL.md) | 図面の版比較、検査、互換性レビュー |
+| [建築図面チェックスキル](../.agents/skills/cad-drawing-check/SKILL.md) | 壁交点・通り芯・寸法・建具・展開図とPDF出力の整合確認 |
 
 ## 検証と互換性
 

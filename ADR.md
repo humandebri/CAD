@@ -235,3 +235,14 @@ lucide-preact
 - JWW再import時のstable entity IDと任意編集後の無劣化往復は保証しない。
 - 通常exportはbest-effortとし、`--strict`指定時は近似・展開・文字置換を拒否する。
 - release gateはhash付きfixture inventory、golden bytes、再import後のsemantic comparisonとする。
+
+## 現行アーキテクチャへの更新記録（Schema `0.3` 時点）
+
+上記の初版 ADR（2026-07-08・Schema `0.2` 時点）以降、基本原則（NDJSON/TOML 正本、厳格検査、永続 ID 意味差分、完全ローカル・Git ネイティブ運用、アプリ内 LLM/HTTP API 非採用）を維持したまま、以下の設計拡張が採択・実装されている。現行の正本契約と検証ゲートの詳細は [`plan.md`](plan.md) および [`SOURCE_FORMAT.md`](SOURCE_FORMAT.md) を基準とする。
+
+- **Schema `0.3` への更新**: 正本スキーマ、意味差分スキーマ、JWW `mapped_v600` 来歴マニフェストはすべて `0.3` のみを受け付ける。文字の `mirror_y`・`writing_mode`（`vertical_upright` 縦書き注記列）、寸法の `text_rotation_deg`・`text_mirror_y`・同一スコープ参照寸法（`measurement`）、ブロック参照の `mirror_x`・`mirror_y`・`pen`、レイアウトの混在縮尺ビューポート（`viewports`）を追加した。
+- **ハッチ契約の厳格化**: `hatch` は単一閉ループ限定から偶奇規則（even-odd）の複数閉ループへ拡張し、`pattern` を `solid` / `parallel` / `cross`（1 系統最大 20,000 本）に、`fill` を定義済み色 ID 必須に厳格化した。
+- **境界形式とポータブル部品の拡張**: JWW v600 と直接 PDF 出力に加え、検証済み JWS（351 / 420 / 600）の明示スケール取り込みと、平面 ASCII DXF（R2013 モデル空間 mm）入出力を境界アダプタ（`cad-exchange`）として追加した。いずれも必須の互換性 JSON レポートを伴い、未知要素は黙って落とさずブロックする。また、図面・プロジェクト間コピー用の JSON 部品形式（`cad-clipboard/1`, `.cadpart.json`）と読み取り専用部品フォルダ一覧（`list-parts`）、幾何計測（`measure`）、柱状体 2.5D 投影・日影・水平天空計算（`analyze-massing`）を `cad-toolkit` に追加した。
+- **外部台帳による建築検査の分離 (`cad-plan-audit`)**: 壁・部屋・建具・設備などの建築意味オブジェクトを CAD 正本スキーマへ入れない原則を維持したまま、案件側の外部対応台帳（`cad-plan-audit/1`）と幾何正本を照合して干渉検査・設備表・開口移動修正候補を生成する静的 CLI `cad-audit` を別クレートとして分離実装した。
+- **Git ネイティブ操作とコメント版バインディング**: `cad-git` クレートにより、チェックアウト不要のリビジョン比較、エンティティ単位の選択 `git-stage`、prepared reference transaction を用いた `git-commit`、3-way エンティティマージ（`git-merge-plan` / `git-merge-apply`）、フィールド単位の `entity-blame` / `entity-history`、および凍結レビューバンドル（`review-bundle`）を追加した。コメント作成時は対象エンティティと正規化正本ハッシュへの不変バインディングを記録する。
+- **Cargo ワークスペース構成**: 初期の 5 クレートから、`cad-model`, `cad-check`, `cad-render-svg`, `cad-render-pdf`, `cad-diff`, `cad-git`, `cad-toolkit`, `cad-exchange`, `cad-jww-codec`, `cad-import-jww`, `cad-export-jww`, `cad-edit`, `cad-cli`, `cad-plan-audit` の 14 クレート + `apps/viewer`（`cad-desktop`）構成へ拡張された。

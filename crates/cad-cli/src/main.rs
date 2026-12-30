@@ -968,7 +968,7 @@ fn main() -> Result<()> {
         }) => {
             let snapshot =
                 cad_git::snapshot(&project, &cad_git::Revision::Worktree).into_diagnostic()?;
-            let check = cad_check::check_project(&snapshot.source.root);
+            let check = cad_check::check_loaded_project(&snapshot.source);
             if !check.is_ok() {
                 return Err(miette!(
                     "measurement source failed CAD validation: {}",
@@ -1260,7 +1260,7 @@ fn main() -> Result<()> {
             let head =
                 cad_git::snapshot(&project, &cad_git::Revision::parse(&head)).into_diagnostic()?;
             for snapshot in [&base, &head] {
-                let report = cad_check::check_project(&snapshot.source.root);
+                let report = cad_check::check_loaded_project(&snapshot.source);
                 if !report.is_ok() {
                     return Err(miette!(
                         "{} snapshot failed CAD validation: {}",
@@ -1477,26 +1477,14 @@ fn main() -> Result<()> {
             format: RenderFormat::Svg,
             out,
         }) => {
-            let mut source = cad_model::load_project(&project).into_diagnostic()?;
-            let name = drawing
-                .as_deref()
-                .or_else(|| source.drawings.first().map(|item| item.name.as_str()))
-                .ok_or_else(|| miette!("project has no drawings"))?
-                .to_owned();
-            if let Some(layout) = layout {
-                let target = source
-                    .drawings
-                    .iter_mut()
-                    .find(|candidate| candidate.name == name)
-                    .ok_or_else(|| miette!("drawing {name:?} was not found"))?;
-                if !target.layouts.layouts.contains_key(&layout) {
-                    return Err(miette!(
-                        "layout {layout:?} was not found in drawing {name:?}"
-                    ));
+            let source = cad_model::load_project(&project).into_diagnostic()?;
+            let svg = match drawing.as_deref() {
+                Some(name) => {
+                    cad_render_svg::render_drawing_layout_svg(&source, name, layout.as_deref())
                 }
-                target.layouts.active_layout = layout;
+                None => cad_render_svg::render_project_svg(&source),
             }
-            let svg = cad_render_svg::render_drawing_svg(&source, &name).into_diagnostic()?;
+            .into_diagnostic()?;
             write_text_file(&out, &format!("{svg}\n"))?;
         }
         None => {}
@@ -1542,37 +1530,37 @@ fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn format_project(project: &Path) -> std::io::Result<usize> {
-    let source = cad_model::load_project(project)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let mut files = Vec::new();
-    for drawing in &source.drawings {
-        files.push(
-            project
-                .join("drawings")
-                .join(&drawing.name)
-                .join("entities.ndjson"),
-        );
-    }
-    for drawing in &source.drawings {
-        let path = project
-            .join("comments")
-            .join(format!("{}.ndjson", drawing.name));
-        if path.exists() {
-            files.push(path);
-        }
-    }
-    for path in &files {
-        format_ndjson_file(path)?;
-    }
-    Ok(files.len())
+struct StagedNdjsonLine {
+    line_number: usize,
+    original_line: String,
+    formatted_line: String,
+    ending: String,
+    entity_id: Option<String>,
 }
 
-fn format_ndjson_file(path: &Path) -> std::io::Result<()> {
-    let original = fs::read(path)?;
-    let mut output = String::new();
-    let text = String::from_utf8(original.clone())
+struct StagedNdjsonFile {
+    path: PathBuf,
+    relative_file: String,
+    original_bytes: Vec<u8>,
+    lines: Vec<StagedNdjsonLine>,
+    kind: StagedFileKind,
+}
+
+enum StagedFileKind {
+    Drawing(usize),
+    Block(String),
+    Comment,
+}
+
+fn stage_ndjson_file(
+    path: PathBuf,
+    relative_file: String,
+    kind: StagedFileKind,
+) -> std::io::Result<StagedNdjsonFile> {
+    let original_bytes = fs::read(&path)?;
+    let text = String::from_utf8(original_bytes.clone())
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let mut lines = Vec::new();
     for (index, segment) in text.split_inclusive('\n').enumerate() {
         let (line, ending) = if let Some(line) = segment.strip_suffix("\r\n") {
             (line, "\r\n")
@@ -1597,16 +1585,200 @@ fn format_ndjson_file(path: &Path) -> std::io::Result<()> {
                 ),
             )
         })?;
-        output.push_str(
-            &serde_json::to_string(&normalize_numbers(value)).map_err(std::io::Error::other)?,
-        );
-        output.push_str(ending);
+        let entity_id = value
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let formatted_line =
+            serde_json::to_string(&normalize_numbers(value)).map_err(std::io::Error::other)?;
+        lines.push(StagedNdjsonLine {
+            line_number: index + 1,
+            original_line: line.to_owned(),
+            formatted_line,
+            ending: ending.to_owned(),
+            entity_id,
+        });
     }
-    let metadata = fs::metadata(path)?;
-    let permissions = cad_edit::permissions_snapshot(&metadata.permissions());
-    let expected_revision = blake3::hash(&original).to_hex().to_string();
-    cad_edit::atomic_replace_with_permissions(
+    Ok(StagedNdjsonFile {
         path,
+        relative_file,
+        original_bytes,
+        lines,
+        kind,
+    })
+}
+
+fn render_staged_file(staged: &StagedNdjsonFile) -> String {
+    let mut output = String::with_capacity(staged.original_bytes.len());
+    for line in &staged.lines {
+        output.push_str(&line.formatted_line);
+        output.push_str(&line.ending);
+    }
+    output
+}
+
+fn parse_staged_entities(
+    staged: &StagedNdjsonFile,
+) -> std::io::Result<Vec<cad_model::EntityRecord>> {
+    staged
+        .lines
+        .iter()
+        .map(|line| {
+            let entity: cad_model::Entity =
+                serde_json::from_str(&line.formatted_line).map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "formatted entity invalid at {}:{}: {error}",
+                            staged.path.display(),
+                            line.line_number
+                        ),
+                    )
+                })?;
+            Ok(cad_model::EntityRecord {
+                line: line.line_number,
+                entity,
+            })
+        })
+        .collect()
+}
+
+fn format_project(project: &Path) -> std::io::Result<usize> {
+    let source = cad_model::load_project(project)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let was_valid = cad_check::check_loaded_project(&source).is_ok();
+
+    let mut staged_files = Vec::new();
+    for (drawing_index, drawing) in source.drawings.iter().enumerate() {
+        let relative = format!("drawings/{}/entities.ndjson", drawing.name);
+        staged_files.push(stage_ndjson_file(
+            project.join(&relative),
+            relative,
+            StagedFileKind::Drawing(drawing_index),
+        )?);
+    }
+    for block_id in source.blocks.keys() {
+        let relative = format!("blocks/{block_id}/entities.ndjson");
+        let path = project.join(&relative);
+        if path.exists() {
+            staged_files.push(stage_ndjson_file(
+                path,
+                relative,
+                StagedFileKind::Block(block_id.clone()),
+            )?);
+        }
+    }
+    for drawing in &source.drawings {
+        let relative = format!("comments/{}.ndjson", drawing.name);
+        let path = project.join(&relative);
+        if path.exists() {
+            staged_files.push(stage_ndjson_file(path, relative, StagedFileKind::Comment)?);
+        }
+    }
+
+    if was_valid {
+        let mut proposed = source.clone();
+        for staged in &staged_files {
+            match &staged.kind {
+                StagedFileKind::Drawing(index) => {
+                    proposed.drawings[*index].entities = parse_staged_entities(staged)?;
+                }
+                StagedFileKind::Block(block_id) => {
+                    if let Some(block) = proposed.blocks.get_mut(block_id) {
+                        block.entities = parse_staged_entities(staged)?;
+                    }
+                }
+                StagedFileKind::Comment => {}
+            }
+        }
+        let report = cad_check::check_loaded_project(&proposed);
+        if !report.is_ok() {
+            let mut offending_locations = std::collections::HashSet::new();
+            let mut offending_ids = std::collections::HashSet::new();
+            for diagnostic in &report.diagnostics {
+                if diagnostic.severity == cad_check::Severity::Error {
+                    if let Some(line) = diagnostic.line {
+                        offending_locations.insert((diagnostic.file.clone(), line));
+                    }
+                    if let Some(entity_id) = &diagnostic.entity_id {
+                        offending_ids.insert(entity_id.clone());
+                    }
+                }
+            }
+            for staged in &mut staged_files {
+                let mut reverted_any = false;
+                for line in &mut staged.lines {
+                    let hit_location = offending_locations
+                        .contains(&(staged.relative_file.clone(), line.line_number));
+                    let hit_id = line
+                        .entity_id
+                        .as_ref()
+                        .is_some_and(|id| offending_ids.contains(id));
+                    if hit_location || hit_id {
+                        line.formatted_line = line.original_line.clone();
+                        reverted_any = true;
+                    }
+                }
+                if reverted_any {
+                    match &staged.kind {
+                        StagedFileKind::Drawing(index) => {
+                            proposed.drawings[*index].entities = parse_staged_entities(staged)?;
+                        }
+                        StagedFileKind::Block(block_id) => {
+                            if let Some(block) = proposed.blocks.get_mut(block_id) {
+                                block.entities = parse_staged_entities(staged)?;
+                            }
+                        }
+                        StagedFileKind::Comment => {}
+                    }
+                }
+            }
+            let recheck = cad_check::check_loaded_project(&proposed);
+            if !recheck.is_ok() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "formatting would invalidate project ({} error(s))",
+                        recheck
+                            .diagnostics
+                            .iter()
+                            .filter(|d| d.severity == cad_check::Severity::Error)
+                            .count()
+                    ),
+                ));
+            }
+        }
+    }
+
+    for staged in &staged_files {
+        let output = render_staged_file(staged);
+        let metadata = fs::metadata(&staged.path)?;
+        let permissions = cad_edit::permissions_snapshot(&metadata.permissions());
+        let expected_revision = blake3::hash(&staged.original_bytes).to_hex().to_string();
+        cad_edit::atomic_replace_with_permissions(
+            &staged.path,
+            output.as_bytes(),
+            &expected_revision,
+            &permissions,
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    }
+    Ok(staged_files.len())
+}
+
+#[cfg(test)]
+fn format_ndjson_file(path: &Path) -> std::io::Result<()> {
+    let staged = stage_ndjson_file(
+        path.to_path_buf(),
+        path.display().to_string(),
+        StagedFileKind::Comment,
+    )?;
+    let output = render_staged_file(&staged);
+    let metadata = fs::metadata(&staged.path)?;
+    let permissions = cad_edit::permissions_snapshot(&metadata.permissions());
+    let expected_revision = blake3::hash(&staged.original_bytes).to_hex().to_string();
+    cad_edit::atomic_replace_with_permissions(
+        &staged.path,
         output.as_bytes(),
         &expected_revision,
         &permissions,
@@ -1616,28 +1788,59 @@ fn format_ndjson_file(path: &Path) -> std::io::Result<()> {
 
 fn normalize_numbers(value: serde_json::Value) -> serde_json::Value {
     match value {
-        serde_json::Value::Number(number) => number
-            .as_f64()
-            .and_then(|value| serde_json::Number::from_f64((value * 1000.0).round() / 1000.0))
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Number(number)),
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.into_iter().map(normalize_numbers).collect())
-        }
         serde_json::Value::Object(values) => serde_json::Value::Object(
             values
                 .into_iter()
-                // A comment's original entity and its digest are immutable.
                 .map(|(key, value)| {
-                    let value = if key == "binding" {
-                        value
-                    } else {
-                        normalize_numbers(value)
+                    let value = match key.as_str() {
+                        // Known CAD mm / degree coordinate fields. Dimensionless ratios
+                        // (`scale`, `flatness`), immutable `binding`, and unknown metadata
+                        // are preserved untouched so formatting cannot invalidate geometry
+                        // or alter external metadata.
+                        "x" | "y" | "p1" | "p2" | "points" | "radius" | "radius_x" | "radius_y"
+                        | "rotation_deg" | "start_deg" | "end_deg" | "at" | "offset"
+                        | "text_rotation_deg" | "solid_param" | "loops" | "angle_deg" | "point" => {
+                            round_numeric_tree(value)
+                        }
+                        // `center` is a `[x, y]` coordinate array on Circle/Arc/Ellipse/CurveSolid,
+                        // and a `DimensionAnchor` object (`{kind, point, ...}`) on Radius/Diameter
+                        // dimensions.
+                        "center" => match value {
+                            serde_json::Value::Object(_) => normalize_numbers(value),
+                            other => round_numeric_tree(other),
+                        },
+                        "anchor" | "measurement" | "first" | "second" | "rim" | "vertex"
+                        | "first_start" | "first_end" | "second_start" | "second_end" => {
+                            normalize_numbers(value)
+                        }
+                        _ => value,
                     };
                     (key, value)
                 })
                 .collect(),
         ),
+        other => other,
+    }
+}
+
+fn round_numeric_tree(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Number(number) => {
+            if number.is_i64() || number.is_u64() {
+                serde_json::Value::Number(number)
+            } else {
+                number
+                    .as_f64()
+                    .and_then(|value| {
+                        serde_json::Number::from_f64((value * 1000.0).round() / 1000.0)
+                    })
+                    .map(serde_json::Value::Number)
+                    .unwrap_or(serde_json::Value::Number(number))
+            }
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(round_numeric_tree).collect())
+        }
         other => other,
     }
 }
@@ -2170,5 +2373,250 @@ mod tests {
             ),
             cad_model::CommentBindingState::Current
         );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::with_cases(32)
+        })]
+
+        #[test]
+        fn prop_format_project_is_idempotent_and_preserves_integer_fields_blocks_and_comment_bindings(
+            x in -50_000.0_f64..50_000.0,
+            y in -50_000.0_f64..50_000.0,
+            radius in 50.0_f64..2_000.0,
+            marker_code in 1_u32..11,
+            encoding_code in 100_u16..106,
+            use_crlf in proptest::prelude::any::<bool>(),
+        ) {
+            let temp = tempfile::tempdir().unwrap();
+            let created = cad_edit::create_project(&cad_edit::ProjectTemplateRequest {
+                parent_dir: temp.path().display().to_string(),
+                folder_name: "fmt_prop".into(),
+                project_name: "fmt_prop".into(),
+                drawing: "plan".into(),
+                paper: "A3".into(),
+                orientation: cad_model::SheetOrientation::Landscape,
+                scale_denominator: 100,
+            })
+            .unwrap();
+            let root = Path::new(&created.project_path);
+            let block_dir = root.join("blocks/door_blk");
+            fs::create_dir_all(&block_dir).unwrap();
+            fs::write(
+                block_dir.join("definition.toml"),
+                "schema_version = \"0.3\"\nname = \"door_blk\"\nbase_point = [0.0, 0.0]\n",
+            )
+            .unwrap();
+            let nl = if use_crlf { "\r\n" } else { "\n" };
+            let block_point = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000900",
+                "type": "point",
+                "layer": "0-1",
+                "at": [x + 0.123456, y - 0.654321],
+                "temporary": false,
+                "marker_code": marker_code,
+                "rotation_deg": 0.0,
+                "scale": 0.0004
+            });
+            fs::write(
+                block_dir.join("entities.ndjson"),
+                format!("{block_point}{nl}"),
+            )
+            .unwrap();
+
+            let poly_id = "ent_01JZ0000000000000000000001";
+            let poly = serde_json::json!({
+                "schema_version": "0.3",
+                "id": poly_id,
+                "type": "polyline",
+                "layer": "0-1",
+                "points": [[x + 0.11111, y + 0.22222], [x + 1200.99999, y + 0.22222]],
+                "closed": false
+            });
+            let dim = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000002",
+                "type": "dimension",
+                "layer": "0-1",
+                "style": "standard",
+                "p1": [0.0, 0.0],
+                "p2": [100.0, 0.0],
+                "offset": 150.55555,
+                "value": null,
+                "measurement": {
+                    "kind": "horizontal",
+                    "first": {"kind": "entity", "entity_id": poly_id, "feature": "vertex", "index": 0},
+                    "second": {"kind": "entity", "entity_id": poly_id, "feature": "vertex", "index": 1}
+                }
+            });
+            let csolid = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000003",
+                "type": "curve_solid",
+                "layer": "0-1",
+                "center": [x, y],
+                "radius": radius + 0.77777,
+                "flatness": 1.0,
+                "rotation_deg": 0.0,
+                "start_deg": 0.0,
+                "end_deg": 90.0,
+                "solid_param": 0.0,
+                "encoding_code": encoding_code,
+                "fill": "black"
+            });
+            let bref = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000004",
+                "type": "block_ref",
+                "layer": "0-1",
+                "block": "door_blk",
+                "at": [x, y],
+                "rotation_deg": 0.0,
+                "scale": 0.0004
+            });
+            let entities_path = root.join("drawings/plan/entities.ndjson");
+            fs::write(
+                &entities_path,
+                format!("{poly}{nl}{dim}{nl}{csolid}{nl}{bref}{nl}"),
+            )
+            .unwrap();
+
+            let loaded_before = cad_model::load_project(root).unwrap();
+            proptest::prop_assert!(cad_check::check_loaded_project(&loaded_before).is_ok());
+
+            let binding = cad_model::bind_comment_entity(&loaded_before, "plan", poly_id, None).unwrap();
+            fs::create_dir_all(root.join("comments")).unwrap();
+            let comment_path = root.join("comments/plan.ndjson");
+            let comment = serde_json::json!({
+                "drawing": "plan",
+                "entity_ids": [poly_id],
+                "anchor": {"x": x + 0.98765, "y": y},
+                "extra_meta": {"precision": 0.123456, "tag": "preserved"},
+                "binding": binding
+            });
+            fs::write(&comment_path, format!("{comment}{nl}")).unwrap();
+
+            super::format_project(root).unwrap();
+            let first_entities = fs::read(&entities_path).unwrap();
+            let first_block = fs::read(block_dir.join("entities.ndjson")).unwrap();
+            let first_comments = fs::read(&comment_path).unwrap();
+
+            // Must still load cleanly (integers not corrupted into floats) and pass checker!
+            let loaded_after = cad_model::load_project(root).unwrap();
+            proptest::prop_assert!(cad_check::check_loaded_project(&loaded_after).is_ok());
+
+            // Block entities must also be rounded to 3 decimal places
+            let block_text = String::from_utf8_lossy(&first_block);
+            proptest::prop_assert!(!block_text.contains("123456"));
+            if use_crlf {
+                proptest::prop_assert!(String::from_utf8_lossy(&first_entities).contains("\r\n"));
+            }
+
+            // Idempotency: format(format(P)) == format(P) byte-for-byte
+            super::format_project(root).unwrap();
+            proptest::prop_assert_eq!(fs::read(&entities_path).unwrap(), first_entities);
+            proptest::prop_assert_eq!(fs::read(block_dir.join("entities.ndjson")).unwrap(), first_block);
+            proptest::prop_assert_eq!(&fs::read(&comment_path).unwrap(), &first_comments);
+
+            // Comment binding digest and unknown nested numeric metadata must remain intact
+            let parsed_comment: serde_json::Value = serde_json::from_slice(&first_comments).unwrap();
+            proptest::prop_assert_eq!(
+                &parsed_comment["extra_meta"],
+                &serde_json::json!({"precision": 0.123456, "tag": "preserved"})
+            );
+            let restored: cad_model::CommentBinding =
+                serde_json::from_value(parsed_comment["binding"].clone()).unwrap();
+            proptest::prop_assert_eq!(restored, binding);
+        }
+    }
+
+    #[test]
+    fn format_project_preserves_epsilon_boundary_radii_and_normalizes_radius_dim_center() {
+        let temp = tempfile::tempdir().unwrap();
+        let created = cad_edit::create_project(&cad_edit::ProjectTemplateRequest {
+            parent_dir: temp.path().display().to_string(),
+            folder_name: "fmt_boundary".into(),
+            project_name: "fmt-boundary".into(),
+            drawing: "plan".into(),
+            paper: "A3".into(),
+            orientation: cad_model::SheetOrientation::Landscape,
+            scale_denominator: 100,
+        })
+        .unwrap();
+        let root = Path::new(&created.project_path);
+
+        let tiny_circle = serde_json::json!({
+            "schema_version": "0.3",
+            "id": "ent_01JZ0000000000000000000010",
+            "type": "circle",
+            "layer": "0-1",
+            "center": [10.12345, 20.67891],
+            "radius": 0.0014
+        });
+        let normal_line = serde_json::json!({
+            "schema_version": "0.3",
+            "id": "ent_01JZ0000000000000000000011",
+            "type": "line",
+            "layer": "0-1",
+            "p1": [0.12345, 0.0],
+            "p2": [100.98765, 0.0]
+        });
+        let radius_dim = serde_json::json!({
+            "schema_version": "0.3",
+            "id": "ent_01JZ0000000000000000000012",
+            "type": "dimension",
+            "layer": "0-1",
+            "p1": [10.12345, 20.67891],
+            "p2": [25.12345, 20.67891],
+            "offset": 5.12345,
+            "style": "standard",
+            "measurement": {
+                "kind": "radius",
+                "center": {"kind": "fixed", "point": [10.12345, 20.67891]},
+                "rim": {"kind": "fixed", "point": [25.12345, 20.67891]}
+            }
+        });
+        let entities_path = root.join("drawings/plan/entities.ndjson");
+        fs::write(
+            &entities_path,
+            format!("{tiny_circle}\n{normal_line}\n{radius_dim}\n"),
+        )
+        .unwrap();
+
+        let before = cad_model::load_project(root).unwrap();
+        assert!(cad_check::check_loaded_project(&before).is_ok());
+
+        super::format_project(root).unwrap();
+        let after_first = fs::read_to_string(&entities_path).unwrap();
+
+        // Must remain valid after formatting (tiny circle radius 0.0014 must not collapse to 0.001)
+        let after = cad_model::load_project(root).unwrap();
+        assert!(cad_check::check_loaded_project(&after).is_ok());
+
+        let lines: Vec<serde_json::Value> = after_first
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Tiny circle line was preserved so radius stays > EPSILON_MM
+        assert_eq!(lines[0]["radius"], serde_json::json!(0.0014));
+        // Normal line was still rounded to 3 decimal places
+        assert_eq!(lines[1]["p1"], serde_json::json!([0.123, 0.0]));
+        assert_eq!(lines[1]["p2"], serde_json::json!([100.988, 0.0]));
+        // Radius dimension's `measurement.center.point` and `measurement.rim.point` are both rounded
+        assert_eq!(
+            lines[2]["measurement"]["center"]["point"],
+            serde_json::json!([10.123, 20.679])
+        );
+        assert_eq!(
+            lines[2]["measurement"]["rim"]["point"],
+            serde_json::json!([25.123, 20.679])
+        );
+
+        // Idempotent on second run
+        super::format_project(root).unwrap();
+        assert_eq!(fs::read_to_string(&entities_path).unwrap(), after_first);
     }
 }

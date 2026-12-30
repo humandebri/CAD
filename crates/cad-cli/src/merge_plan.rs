@@ -14,7 +14,7 @@ pub fn export(
     let ours = cad_git::snapshot(project, &cad_git::Revision::parse(ours)).into_diagnostic()?;
     let theirs = cad_git::snapshot(project, &cad_git::Revision::parse(theirs)).into_diagnostic()?;
     for snapshot in [&base, &ours, &theirs] {
-        let check = cad_check::check_project(&snapshot.source.root);
+        let check = cad_check::check_loaded_project(&snapshot.source);
         if !check.is_ok() {
             return Err(miette!(
                 "merge input {} failed CAD validation: {}",

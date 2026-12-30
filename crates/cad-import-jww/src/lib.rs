@@ -2597,6 +2597,60 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::with_cases(48)
+        })]
+
+        #[test]
+        fn prop_jww_solid_boundary_normalizes_all_24_permutations_of_convex_quads(
+            cx in -5000.0_f64..5000.0,
+            cy in -5000.0_f64..5000.0,
+            r0 in 20.0_f64..2000.0,
+            r1 in 20.0_f64..2000.0,
+            r2 in 20.0_f64..2000.0,
+            r3 in 20.0_f64..2000.0,
+            a0 in 0.05_f64..1.2,
+            d1 in 0.4_f64..1.3,
+            d2 in 0.4_f64..1.3,
+            d3 in 0.4_f64..1.3,
+        ) {
+            let angles = [a0, a0 + d1, a0 + d1 + d2, a0 + d1 + d2 + d3];
+            // Using an ellipse guarantees strict convexity for all 4 vertices!
+            let hull: [[f64; 2]; 4] = std::array::from_fn(|i| {
+                [cx + r0 * angles[i].cos(), cy + r1 * angles[i].sin()]
+            });
+            let _ = (r2, r3);
+            let shoelace = |pts: &[[f64; 2]]| -> f64 {
+                pts.iter()
+                    .zip(pts.iter().cycle().skip(1))
+                    .take(pts.len())
+                    .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+                    .sum::<f64>()
+                    .abs()
+                    * 0.5
+            };
+            let expected_area = shoelace(&hull);
+            let perms: [[usize; 4]; 24] = [
+                [0,1,2,3],[0,1,3,2],[0,2,1,3],[0,2,3,1],[0,3,1,2],[0,3,2,1],
+                [1,0,2,3],[1,0,3,2],[1,2,0,3],[1,2,3,0],[1,3,0,2],[1,3,2,0],
+                [2,0,1,3],[2,0,3,1],[2,1,0,3],[2,1,3,0],[2,3,0,1],[2,3,1,0],
+                [3,0,1,2],[3,0,2,1],[3,1,0,2],[3,1,2,0],[3,2,0,1],[3,2,1,0],
+            ];
+            for perm in perms {
+                let input = [hull[perm[0]], hull[perm[1]], hull[perm[2]], hull[perm[3]]];
+                let normalized = solid_boundary(input);
+                proptest::prop_assert_eq!(normalized[0], input[0]);
+                let actual_area = shoelace(&normalized);
+                proptest::prop_assert!(
+                    (actual_area - expected_area).abs() <= 1e-4 * expected_area.max(1.0),
+                    "area mismatch: {actual_area} vs {expected_area}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn converts_polygon_and_curve_solid_records() {
         let document = test_document(

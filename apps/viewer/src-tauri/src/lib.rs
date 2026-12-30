@@ -227,24 +227,6 @@ pub struct LayerRulesPatch {
     active_layer: Option<String>,
 }
 
-fn permissions_snapshot(permissions: &fs::Permissions) -> cad_edit::PermissionsSnapshot {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        cad_edit::PermissionsSnapshot {
-            readonly: permissions.readonly(),
-            unix_mode: Some(permissions.mode()),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        cad_edit::PermissionsSnapshot {
-            readonly: permissions.readonly(),
-            unix_mode: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerMutationResult {
     state: LayerWorkspaceState,
@@ -772,7 +754,7 @@ fn measure_drawing(
 ) -> Result<cad_toolkit::measure::MeasurementReport, String> {
     let snapshot = cad_git::snapshot(Path::new(&project_path), &cad_git::Revision::Worktree)
         .map_err(|e| e.to_string())?;
-    let check = cad_check::check_project(&snapshot.source.root);
+    let check = cad_check::check_loaded_project(&snapshot.source);
     if !check.is_ok() {
         return Err(format!("measurement source failed validation: {check:?}"));
     }
@@ -854,12 +836,20 @@ fn load_block_contents(
     if let Some(id) = remove_entity_id {
         content.retain(|entity| entity.id().as_str() != id);
     }
-    project
+    let target = project
         .drawings
         .iter_mut()
         .find(|candidate| candidate.name == drawing)
-        .expect("drawing resolved above")
-        .entities = content
+        .expect("drawing resolved above");
+    if let Some(active_layout) = target
+        .layouts
+        .layouts
+        .get_mut(&target.layouts.active_layout)
+    {
+        active_layout.viewports.clear();
+        active_layout.plot_area = None;
+    }
+    target.entities = content
         .iter()
         .cloned()
         .enumerate()
@@ -881,6 +871,28 @@ fn load_block_contents(
     )
 }
 
+fn run_locked_drawing_mutation(
+    edit_manager: &DrawingEditManager,
+    snap_manager: &SnapCacheManager,
+    project_path: &Path,
+    precheck: impl FnOnce(&Path) -> Result<(), String>,
+    mutate: impl FnOnce(&Path) -> cad_edit::EditResult<cad_edit::DrawingEditResult>,
+) -> Result<cad_edit::DrawingEditResult, String> {
+    recover_project_sources(project_path)?;
+    ensure_jww_source_editable(project_path)?;
+    precheck(project_path)?;
+    let _guard = edit_manager
+        .update
+        .lock()
+        .map_err(|_| "drawing edit lock is poisoned".to_owned())?;
+    let result = mutate(project_path).map_err(|error| error.to_string())?;
+    *snap_manager
+        .cache
+        .lock()
+        .map_err(|_| "snap cache lock is poisoned".to_owned())? = None;
+    Ok(result)
+}
+
 #[tauri::command]
 fn apply_block_contents(
     edit_manager: State<'_, DrawingEditManager>,
@@ -888,19 +900,13 @@ fn apply_block_contents(
     project_path: String,
     request: cad_edit::block_edit::BlockEditRequest,
 ) -> Result<cad_edit::DrawingEditResult, String> {
-    recover_project_sources(Path::new(&project_path))?;
-    ensure_jww_source_editable(Path::new(&project_path))?;
-    let _guard = edit_manager
-        .update
-        .lock()
-        .map_err(|_| "drawing edit lock is poisoned".to_owned())?;
-    let result = cad_edit::block_edit::apply_block_edit(Path::new(&project_path), &request)
-        .map_err(|error| error.to_string())?;
-    *snap_manager
-        .cache
-        .lock()
-        .map_err(|_| "snap cache lock is poisoned".to_owned())? = None;
-    Ok(result)
+    run_locked_drawing_mutation(
+        &edit_manager,
+        &snap_manager,
+        Path::new(&project_path),
+        |_| Ok(()),
+        |root| cad_edit::block_edit::apply_block_edit(root, &request),
+    )
 }
 
 #[tauri::command]
@@ -910,20 +916,13 @@ fn apply_drawing_edit(
     project_path: String,
     request: cad_edit::DrawingEditRequest,
 ) -> Result<cad_edit::DrawingEditResult, String> {
-    recover_project_sources(Path::new(&project_path))?;
-    ensure_jww_source_editable(Path::new(&project_path))?;
-    ensure_jww_drawing_edit_compatible(Path::new(&project_path), &request)?;
-    let _guard = edit_manager
-        .update
-        .lock()
-        .map_err(|_| "drawing edit lock is poisoned".to_owned())?;
-    let result = cad_edit::apply_edit(Path::new(&project_path), &request)
-        .map_err(|error| error.to_string())?;
-    *snap_manager
-        .cache
-        .lock()
-        .map_err(|_| "snap cache lock is poisoned".to_owned())? = None;
-    Ok(result)
+    run_locked_drawing_mutation(
+        &edit_manager,
+        &snap_manager,
+        Path::new(&project_path),
+        |root| ensure_jww_drawing_edit_compatible(root, &request),
+        |root| cad_edit::apply_edit(root, &request),
+    )
 }
 
 #[tauri::command]
@@ -933,19 +932,13 @@ fn undo_drawing_edit(
     project_path: String,
     request: cad_edit::DrawingHistoryRequest,
 ) -> Result<cad_edit::DrawingEditResult, String> {
-    recover_project_sources(Path::new(&project_path))?;
-    ensure_jww_source_editable(Path::new(&project_path))?;
-    let _guard = edit_manager
-        .update
-        .lock()
-        .map_err(|_| "drawing edit lock is poisoned".to_owned())?;
-    let result = cad_edit::undo_drawing_edit(Path::new(&project_path), &request)
-        .map_err(|error| error.to_string())?;
-    *snap_manager
-        .cache
-        .lock()
-        .map_err(|_| "snap cache lock is poisoned".to_owned())? = None;
-    Ok(result)
+    run_locked_drawing_mutation(
+        &edit_manager,
+        &snap_manager,
+        Path::new(&project_path),
+        |_| Ok(()),
+        |root| cad_edit::undo_drawing_edit(root, &request),
+    )
 }
 
 #[tauri::command]
@@ -955,19 +948,13 @@ fn redo_drawing_edit(
     project_path: String,
     request: cad_edit::DrawingHistoryRequest,
 ) -> Result<cad_edit::DrawingEditResult, String> {
-    recover_project_sources(Path::new(&project_path))?;
-    ensure_jww_source_editable(Path::new(&project_path))?;
-    let _guard = edit_manager
-        .update
-        .lock()
-        .map_err(|_| "drawing edit lock is poisoned".to_owned())?;
-    let result = cad_edit::redo_drawing_edit(Path::new(&project_path), &request)
-        .map_err(|error| error.to_string())?;
-    *snap_manager
-        .cache
-        .lock()
-        .map_err(|_| "snap cache lock is poisoned".to_owned())? = None;
-    Ok(result)
+    run_locked_drawing_mutation(
+        &edit_manager,
+        &snap_manager,
+        Path::new(&project_path),
+        |_| Ok(()),
+        |root| cad_edit::redo_drawing_edit(root, &request),
+    )
 }
 
 #[tauri::command]
@@ -2191,7 +2178,7 @@ fn update_layer_rules_for_path_locked(
         document["active_layer"] = toml_edit::value(active_layer.clone());
     }
     let relative_path = "rules/layers.toml".to_owned();
-    let before_permissions = permissions_snapshot(&permissions);
+    let before_permissions = cad_edit::permissions_snapshot(&permissions);
     let mut history_stage = cad_edit::stage_history_transaction(
         project_path,
         patch.drawing.as_deref().unwrap_or("project"),
@@ -4490,6 +4477,52 @@ mod tests {
             "git {:?} failed: {}",
             args,
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn block_editor_renders_block_entities_when_active_drawing_has_sheet_viewports() {
+        let temp = tempfile::tempdir().unwrap();
+        write_project(temp.path(), false);
+        let block_dir = temp.path().join("blocks/door_sym");
+        fs::create_dir_all(&block_dir).unwrap();
+        fs::write(
+            block_dir.join("definition.toml"),
+            "schema_version = \"0.3\"\nname = \"door_sym\"\nbase_point = [0.0, 0.0]\n",
+        )
+        .unwrap();
+        let block_ent_id = "ent_01JZ0000000000000000000777";
+        fs::write(
+            block_dir.join("entities.ndjson"),
+            format!(
+                r#"{{"schema_version":"0.3","id":"{block_ent_id}","type":"line","layer":"0-1","p1":[0.0,0.0],"p2":[800.0,0.0]}}
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("drawings/plan_1f/layouts.toml"),
+            "schema_version = \"0.3\"\nactive_layout = \"default\"\n\n[layouts.default]\nname = \"default\"\npaper = \"A3\"\norientation = \"landscape\"\nscale = \"1/100\"\norigin = [0.0, 0.0]\nmargins = [10.0, 10.0, 10.0, 10.0]\n\n[[layouts.default.viewports]]\nname = \"Plan\"\ndrawing = \"plan_1f\"\norigin = [0.0, 0.0]\nat_mm = [10.0, 10.0]\nsize_mm = [200.0, 150.0]\nscale = \"1/100\"\nlayers = []\n",
+        )
+        .unwrap();
+
+        let loaded = load_block_contents(
+            temp.path().display().to_string(),
+            "plan_1f".to_owned(),
+            "door_sym".to_owned(),
+            None,
+            None,
+            None,
+        )
+        .expect("block contents should render");
+        let svg = loaded["svg"].as_str().expect("svg string");
+        assert!(
+            svg.contains(&format!("data-entity-id=\"{block_ent_id}\"")),
+            "block entity must remain directly selectable in block editor SVG: {svg}"
+        );
+        assert!(
+            !svg.contains("data-sheet-viewport"),
+            "block editor must not render sheet viewports instead of block contents: {svg}"
         );
     }
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "建築図面チェック"
+  short_description: "壁の交点・寸法・建具・図面間の整合とPDFの見た目を確認する"
+  default_prompt: "$cad-drawing-check で現在の図面を確認し、要修正と未確認の項目を位置と根拠付きでまとめて。"

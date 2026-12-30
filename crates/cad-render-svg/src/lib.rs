@@ -4,9 +4,10 @@
 //! the only Phase 3 render target, so all view conversion happens here.
 
 use cad_model::{
-    BBox, DrawingSource, Entity, EntityRecord, LayerDef, Point, ProjectSource, TextAlign,
-    TextStyleDef, entity_bbox,
+    BBox, DrawingSource, Entity, EntityRecord, LayerDef, LayoutConfig, Point, ProjectEntityIndex,
+    ProjectSource, TextAlign, TextStyleDef, entity_bbox,
 };
+use std::fmt::Write as _;
 use svg::Document;
 use svg::Node;
 use svg::node::element::path::Data;
@@ -31,6 +32,8 @@ pub enum RenderError {
     NoDrawings,
     #[error("drawing {name:?} was not found")]
     MissingDrawing { name: String },
+    #[error("layout {layout:?} was not found in drawing {drawing:?}")]
+    MissingLayout { drawing: String, layout: String },
     #[error("drawing has no active layout")]
     MissingActiveLayout,
     #[error("unsupported paper {paper:?}")]
@@ -66,6 +69,14 @@ pub fn render_project_svg(project: &ProjectSource) -> RenderResult<String> {
 }
 
 pub fn render_drawing_svg(project: &ProjectSource, drawing_name: &str) -> RenderResult<String> {
+    render_drawing_layout_svg(project, drawing_name, None)
+}
+
+pub fn render_drawing_layout_svg(
+    project: &ProjectSource,
+    drawing_name: &str,
+    layout_name: Option<&str>,
+) -> RenderResult<String> {
     let drawing = project
         .drawings
         .iter()
@@ -73,54 +84,63 @@ pub fn render_drawing_svg(project: &ProjectSource, drawing_name: &str) -> Render
         .ok_or_else(|| RenderError::MissingDrawing {
             name: drawing_name.to_owned(),
         })?;
-    let viewport = Viewport::from_drawing(project, drawing)?;
+    let layout = match layout_name {
+        Some(name) => {
+            drawing
+                .layouts
+                .layouts
+                .get(name)
+                .ok_or_else(|| RenderError::MissingLayout {
+                    drawing: drawing_name.to_owned(),
+                    layout: name.to_owned(),
+                })?
+        }
+        None => drawing
+            .layouts
+            .active()
+            .ok_or(RenderError::MissingActiveLayout)?,
+    };
+    let entity_index = ProjectEntityIndex::new(project);
+    let viewport = Viewport::from_drawing_layout(project, &entity_index, drawing, layout)?;
 
     let mut root = Group::new().set("id", drawing.name.clone());
-    if let Some(layout) = drawing.layouts.active() {
-        let (paper_width, paper_height) = paper_size_mm(&layout.paper)?;
-        let (paper_width, paper_height) = match layout.orientation {
-            cad_model::SheetOrientation::Portrait => (paper_width, paper_height),
-            cad_model::SheetOrientation::Landscape => (paper_height, paper_width),
-        };
-        let scale = cad_model::parse_layout_scale(&layout.scale).ok_or_else(|| {
-            RenderError::UnsupportedScale {
-                scale: layout.scale.clone(),
-            }
-        })?;
+    root = root.add(
+        Rectangle::new()
+            .set("data-layout", layout.name.clone())
+            .set("data-paper-frame", true)
+            .set("x", layout.origin[0])
+            .set(
+                "y",
+                svg_y(layout.origin[1] + viewport.paper_height_mm * viewport.scale),
+            )
+            .set("width", viewport.paper_width_mm * viewport.scale)
+            .set("height", viewport.paper_height_mm * viewport.scale)
+            .set("fill", "none")
+            .set("stroke", "#888")
+            .set("stroke-dasharray", "8 4"),
+    );
+    if let Some([x1, y1, x2, y2]) = layout.plot_area {
         root = root.add(
             Rectangle::new()
                 .set("data-layout", layout.name.clone())
-                .set("data-paper-frame", true)
-                .set("x", layout.origin[0])
-                .set("y", svg_y(layout.origin[1] + paper_height * scale))
-                .set("width", paper_width * scale)
-                .set("height", paper_height * scale)
+                .set("data-plot-area", true)
+                .set("x", x1)
+                .set("y", svg_y(y2))
+                .set("width", x2 - x1)
+                .set("height", y2 - y1)
                 .set("fill", "none")
-                .set("stroke", "#888")
-                .set("stroke-dasharray", "8 4"),
+                .set("stroke", "#3b82f6")
+                .set("stroke-dasharray", "4 3"),
         );
-        if let Some([x1, y1, x2, y2]) = layout.plot_area {
-            root = root.add(
-                Rectangle::new()
-                    .set("data-layout", layout.name.clone())
-                    .set("data-plot-area", true)
-                    .set("x", x1)
-                    .set("y", svg_y(y2))
-                    .set("width", x2 - x1)
-                    .set("height", y2 - y1)
-                    .set("fill", "none")
-                    .set("stroke", "#3b82f6")
-                    .set("stroke-dasharray", "4 3"),
-            );
-        }
     }
-    let layout = drawing
-        .layouts
-        .active()
-        .ok_or(RenderError::MissingActiveLayout)?;
     if layout.viewports.is_empty() {
         for record in &drawing.entities {
-            root = root.add(render_entity(project, record, viewport.scale)?);
+            root = root.add(render_entity(
+                project,
+                &entity_index,
+                record,
+                viewport.scale,
+            )?);
         }
     } else {
         cad_model::validate_layout_viewports(project, layout)
@@ -169,7 +189,7 @@ pub fn render_drawing_svg(project: &ProjectSource, drawing_name: &str) -> Render
                 {
                     continue;
                 }
-                let mut entity = render_entity(project, record, scale)?;
+                let mut entity = render_entity(project, &entity_index, record, scale)?;
                 sheet_metadata(&mut entity);
                 geometry = geometry.add(entity);
             }
@@ -216,14 +236,16 @@ fn sheet_metadata(node: &mut dyn Node) {
 
 fn render_entity(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     record: &EntityRecord,
     paper_scale: f64,
 ) -> RenderResult<Group> {
-    render_entity_with_depth(project, record, 0, paper_scale, 1.0)
+    render_entity_with_depth(project, entity_index, record, 0, paper_scale, 1.0)
 }
 
 fn render_entity_with_depth(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     record: &EntityRecord,
     depth: usize,
     paper_scale: f64,
@@ -233,20 +255,23 @@ fn render_entity_with_depth(
     if !block_scale.is_finite() || block_scale <= 0.0 {
         return Err(RenderError::MissingBBox { entity_id });
     }
-    if matches!(
+    let evaluated_dimension = if matches!(
         record.entity,
         Entity::Dimension {
             measurement: Some(_),
             ..
         }
     ) {
-        cad_model::evaluate_dimension(project, &record.entity).map_err(|message| {
-            RenderError::InvalidDimension {
-                entity_id: entity_id.clone(),
-                message,
-            }
-        })?;
-    }
+        Some(
+            cad_model::dimension_primitives_with_index(project, entity_index, &record.entity)
+                .map_err(|message| RenderError::InvalidDimension {
+                    entity_id: entity_id.clone(),
+                    message,
+                })?,
+        )
+    } else {
+        None
+    };
     let layer = resolve_layer(project, &record.entity)?;
     let layer_group = layer
         .group
@@ -261,10 +286,20 @@ fn render_entity_with_depth(
     for dash in &mut stroke.dash {
         *dash /= block_scale;
     }
-    let bbox =
-        render_entity_bbox(project, &record.entity).ok_or_else(|| RenderError::MissingBBox {
-            entity_id: entity_id.clone(),
-        })?;
+    let bbox = if let Some(primitives) = &evaluated_dimension {
+        primitives
+            .iter()
+            .map(|primitive| {
+                render_entity_bbox_with_depth(project, Some(entity_index), primitive, depth + 1)
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|boxes| boxes.into_iter().reduce(BBox::union))
+    } else {
+        render_entity_bbox_with_depth(project, Some(entity_index), &record.entity, depth)
+    }
+    .ok_or_else(|| RenderError::MissingBBox {
+        entity_id: entity_id.clone(),
+    })?;
 
     let mut group = Group::new()
         .set("data-layer", record.entity.layer())
@@ -429,16 +464,11 @@ fn render_entity_with_depth(
             measurement: Some(_),
             ..
         } => {
-            let primitives =
-                cad_model::dimension_primitives(project, &record.entity).map_err(|message| {
-                    RenderError::InvalidDimension {
-                        entity_id: record.entity.id().as_str().to_owned(),
-                        message,
-                    }
-                })?;
+            let primitives = evaluated_dimension.expect("associated dimension evaluated above");
             for entity in primitives {
                 group = group.add(render_entity_with_depth(
                     project,
+                    entity_index,
                     &EntityRecord {
                         line: record.line,
                         entity,
@@ -479,12 +509,13 @@ fn render_entity_with_depth(
                         entity_id: record.entity.id().as_str().to_owned(),
                     }
                 })?;
-            let measured = cad_model::evaluate_dimension(project, &record.entity)
-                .map_err(|message| RenderError::InvalidDimension {
-                    entity_id: record.entity.id().as_str().to_owned(),
-                    message,
-                })?
-                .measured;
+            let measured =
+                cad_model::evaluate_dimension_with_index(project, entity_index, &record.entity)
+                    .map_err(|message| RenderError::InvalidDimension {
+                        entity_id: record.entity.id().as_str().to_owned(),
+                        message,
+                    })?
+                    .measured;
             let label = value.clone().unwrap_or_else(|| {
                 format!(
                     "{:.*} {}",
@@ -695,6 +726,7 @@ fn render_entity_with_depth(
                     for child in &definition.entities {
                         block_group = block_group.add(render_entity_with_depth(
                             project,
+                            entity_index,
                             child,
                             depth + 1,
                             paper_scale,
@@ -758,21 +790,43 @@ fn render_entity_with_depth(
                         .set("stroke-width", stroke.width_attr()),
                 );
                 if !solid {
-                    let mut families = vec![*angle_deg];
-                    if pattern == "cross" {
-                        families.push(angle_deg.rem_euclid(360.0) + 90.0);
-                    }
-                    for angle in families {
+                    let mut families = [*angle_deg, 0.0];
+                    let family_count = if pattern == "cross" {
+                        families[1] = angle_deg.rem_euclid(360.0) + 90.0;
+                        2
+                    } else {
+                        1
+                    };
+                    let mut hatch_d = String::new();
+                    for &angle in &families[..family_count] {
                         for (start, end) in cad_model::hatch_line_segments(loops, angle, *scale)
                             .map_err(|source| RenderError::InvalidHatch {
                                 entity_id: record.entity.id().as_str().to_owned(),
                                 source,
                             })?
                         {
-                            group = group.add(
-                                stroked_line(start, end, &stroke).set("stroke", fill_color.clone()),
+                            if !hatch_d.is_empty() {
+                                hatch_d.push(' ');
+                            }
+                            let _ = write!(
+                                hatch_d,
+                                "M{},{} L{},{}",
+                                start[0],
+                                svg_y(start[1]),
+                                end[0],
+                                svg_y(end[1])
                             );
                         }
+                    }
+                    if !hatch_d.is_empty() {
+                        group = group.add(
+                            Path::new()
+                                .set("d", hatch_d)
+                                .set("fill", "none")
+                                .set("stroke", fill_color)
+                                .set("data-screen-stroke-width", stroke.screen_width_attr())
+                                .set("stroke-width", stroke.width_attr()),
+                        );
                     }
                 }
             }
@@ -937,7 +991,7 @@ fn text_node_with_anchor(
         .set("y", svg_y(at[1]))
         .set("font-family", style.font_family.clone())
         .set("font-size", style.height)
-        .set("textLength", text_length(value, style))
+        .set("textLength", cad_model::text_cell_length(value, style))
         .set("lengthAdjust", "spacingAndGlyphs")
         .set("text-anchor", anchor)
         .set(
@@ -946,11 +1000,6 @@ fn text_node_with_anchor(
         )
         .set("fill", color)
         .add(svg::node::Text::new(value.to_owned()))
-}
-
-fn text_length(value: &str, style: &TextStyleDef) -> f64 {
-    let count = value.chars().count();
-    ((count as f64) * style.width + (count.saturating_sub(1) as f64) * style.spacing).max(0.0)
 }
 
 fn path_from_points(points: &[Point], close: bool, stroke: &Stroke) -> Path {
@@ -1147,11 +1196,14 @@ fn curve_solid_path(geometry: CurveSolidGeometry, fill: &str) -> Path {
 }
 
 fn points_attr(points: &[Point]) -> String {
-    points
-        .iter()
-        .map(|point| format!("{},{}", point[0], svg_y(point[1])))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(points.len() * 16);
+    for (idx, point) in points.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{},{}", point[0], svg_y(point[1]));
+    }
+    out
 }
 
 fn polar_point(center: Point, radius: f64, deg: f64) -> Point {
@@ -1241,16 +1293,16 @@ struct Viewport {
 }
 
 impl Viewport {
-    fn from_drawing(project: &ProjectSource, drawing: &DrawingSource) -> RenderResult<Self> {
-        let layout = drawing
-            .layouts
-            .active()
-            .ok_or(RenderError::MissingActiveLayout)?;
-        let (paper_width_mm, paper_height_mm) = paper_size_mm(&layout.paper)?;
-        let (paper_width_mm, paper_height_mm) = match layout.orientation {
-            cad_model::SheetOrientation::Portrait => (paper_width_mm, paper_height_mm),
-            cad_model::SheetOrientation::Landscape => (paper_height_mm, paper_width_mm),
-        };
+    fn from_drawing_layout(
+        project: &ProjectSource,
+        entity_index: &ProjectEntityIndex<'_>,
+        drawing: &DrawingSource,
+        layout: &LayoutConfig,
+    ) -> RenderResult<Self> {
+        let (paper_width_mm, paper_height_mm) = cad_model::layout_paper_size_mm(layout)
+            .ok_or_else(|| RenderError::UnsupportedPaper {
+                paper: layout.paper.clone(),
+            })?;
         let scale = cad_model::parse_layout_scale(&layout.scale).ok_or_else(|| {
             RenderError::UnsupportedScale {
                 scale: layout.scale.clone(),
@@ -1264,12 +1316,12 @@ impl Viewport {
             ],
         };
         let content_bbox = if layout.viewports.is_empty() {
-            drawing_content_bbox(project, drawing)?
+            drawing_content_bbox(project, entity_index, drawing)?
         } else {
             None
         };
-        let content_bbox = content_bbox.map_or(fallback, |bbox| union_bbox(fallback, bbox));
-        let view_box = bbox_view_box(content_bbox);
+        let content_bbox = content_bbox.map_or(fallback, |bbox| fallback.union(bbox));
+        let view_box = cad_model::bbox_svg_view_box(content_bbox);
         Ok(Self {
             paper_width_mm,
             paper_height_mm,
@@ -1285,29 +1337,41 @@ impl Viewport {
 
 fn drawing_content_bbox(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     drawing: &DrawingSource,
 ) -> RenderResult<Option<BBox>> {
     drawing
         .entities
         .iter()
         .map(|record| {
-            render_entity_bbox(project, &record.entity).ok_or_else(|| RenderError::MissingBBox {
-                entity_id: record.entity.id().as_str().to_owned(),
+            render_entity_bbox_with_index(project, entity_index, &record.entity).ok_or_else(|| {
+                RenderError::MissingBBox {
+                    entity_id: record.entity.id().as_str().to_owned(),
+                }
             })
         })
         .try_fold(None, |acc, bbox| {
             let bbox = bbox?;
-            Ok(Some(acc.map_or(bbox, |current| union_bbox(current, bbox))))
+            Ok(Some(acc.map_or(bbox, |current: BBox| current.union(bbox))))
         })
 }
 
 /// Bounds of evaluated geometry, including reference dimensions and block placements.
 pub fn render_entity_bbox(project: &ProjectSource, entity: &Entity) -> Option<BBox> {
-    render_entity_bbox_with_depth(project, entity, 0)
+    render_entity_bbox_with_depth(project, None, entity, 0)
+}
+
+pub fn render_entity_bbox_with_index(
+    project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
+    entity: &Entity,
+) -> Option<BBox> {
+    render_entity_bbox_with_depth(project, Some(entity_index), entity, 0)
 }
 
 fn render_entity_bbox_with_depth(
     project: &ProjectSource,
+    entity_index: Option<&ProjectEntityIndex<'_>>,
     entity: &Entity,
     depth: usize,
 ) -> Option<BBox> {
@@ -1343,13 +1407,21 @@ fn render_entity_bbox_with_depth(
         Entity::Dimension {
             measurement: Some(_),
             ..
-        } => cad_model::dimension_primitives(project, entity)
-            .ok()?
-            .iter()
-            .map(|primitive| render_entity_bbox_with_depth(project, primitive, depth + 1))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .reduce(union_bbox),
+        } => {
+            let primitives = match entity_index {
+                Some(index) => cad_model::dimension_primitives_with_index(project, index, entity),
+                None => cad_model::dimension_primitives(project, entity),
+            }
+            .ok()?;
+            primitives
+                .iter()
+                .map(|primitive| {
+                    render_entity_bbox_with_depth(project, entity_index, primitive, depth + 1)
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .reduce(BBox::union)
+        }
         Entity::Dimension {
             style,
             p1,
@@ -1380,7 +1452,7 @@ fn render_entity_bbox_with_depth(
                 text_style,
                 "middle",
             )?;
-            Some(union_bbox(line_bbox, text_bbox))
+            Some(line_bbox.union(text_bbox))
         }
         Entity::BlockRef {
             block,
@@ -1397,9 +1469,10 @@ fn render_entity_bbox_with_depth(
             let Some(definition) = project.blocks.get(block) else {
                 return entity_bbox(entity);
             };
-            let mut bounds = None;
+            let mut bounds: Option<BBox> = None;
             for child in &definition.entities {
-                let child_bbox = render_entity_bbox_with_depth(project, &child.entity, depth + 1)?;
+                let child_bbox =
+                    render_entity_bbox_with_depth(project, entity_index, &child.entity, depth + 1)?;
                 let corners = [
                     [child_bbox.min[0], child_bbox.min[1]],
                     [child_bbox.min[0], child_bbox.max[1]],
@@ -1411,7 +1484,7 @@ fn render_entity_bbox_with_depth(
                         point[0] - definition.config.base_point[0],
                         point[1] - definition.config.base_point[1],
                     ];
-                    rotate_point(
+                    cad_model::rotate_point_deg(
                         [
                             at[0] + local[0] * scale * if *mirror_x { -1.0 } else { 1.0 },
                             at[1] + local[1] * scale * if *mirror_y { -1.0 } else { 1.0 },
@@ -1421,8 +1494,7 @@ fn render_entity_bbox_with_depth(
                     )
                 });
                 if let Some(child_bbox) = BBox::from_points(&transformed) {
-                    bounds =
-                        Some(bounds.map_or(child_bbox, |current| union_bbox(current, child_bbox)));
+                    bounds = Some(bounds.map_or(child_bbox, |current| current.union(child_bbox)));
                 }
             }
             bounds.or_else(|| entity_bbox(entity))
@@ -1439,7 +1511,7 @@ fn text_bbox(
     style: &TextStyleDef,
     anchor: &str,
 ) -> Option<BBox> {
-    let width = text_length(value, style);
+    let width = cad_model::text_cell_length(value, style);
     let height = style.height.max(0.0);
     if !at[0].is_finite()
         || !at[1].is_finite()
@@ -1460,51 +1532,8 @@ fn text_bbox(
         (at[1], at[1] + height)
     };
     let corners = [[x0, y0], [x0 + width, y0], [x0, y1], [x0 + width, y1]];
-    let rotated = corners.map(|point| rotate_point(point, *at, rotation_deg));
+    let rotated = corners.map(|point| cad_model::rotate_point_deg(point, *at, rotation_deg));
     BBox::from_points(&rotated)
-}
-
-fn union_bbox(left: BBox, right: BBox) -> BBox {
-    BBox {
-        min: [left.min[0].min(right.min[0]), left.min[1].min(right.min[1])],
-        max: [left.max[0].max(right.max[0]), left.max[1].max(right.max[1])],
-    }
-}
-
-fn rotate_point(point: Point, origin: Point, rotation_deg: f64) -> Point {
-    let rad = rotation_deg.to_radians();
-    let cos = rad.cos();
-    let sin = rad.sin();
-    let dx = point[0] - origin[0];
-    let dy = point[1] - origin[1];
-    [
-        origin[0] + (dx * cos) - (dy * sin),
-        origin[1] + (dx * sin) + (dy * cos),
-    ]
-}
-
-fn bbox_view_box(bbox: BBox) -> (f64, f64, f64, f64) {
-    let largest = bbox.width().max(bbox.height());
-    let padding = 100.0_f64.max(largest * 0.05);
-    (
-        bbox.min[0] - padding,
-        -bbox.max[1] - padding,
-        bbox.width() + (padding * 2.0),
-        bbox.height() + (padding * 2.0),
-    )
-}
-
-fn paper_size_mm(paper: &str) -> RenderResult<(f64, f64)> {
-    match paper {
-        "A0" => Ok((841.0, 1189.0)),
-        "A1" => Ok((594.0, 841.0)),
-        "A2" => Ok((420.0, 594.0)),
-        "A3" => Ok((297.0, 420.0)),
-        "A4" => Ok((210.0, 297.0)),
-        _ => Err(RenderError::UnsupportedPaper {
-            paper: paper.to_owned(),
-        }),
-    }
 }
 
 #[cfg(test)]
@@ -1616,9 +1645,14 @@ mod tests {
         if let Entity::BlockRef { scale, .. } = &mut reference.entity {
             *scale = 2.0;
         }
-        let block_svg = render_entity(&project, &reference, 50.0)
-            .unwrap()
-            .to_string();
+        let block_svg = render_entity(
+            &project,
+            &ProjectEntityIndex::new(&project),
+            &reference,
+            50.0,
+        )
+        .unwrap()
+        .to_string();
         assert!(block_svg.contains("scale(2 2)"));
         assert!(block_svg.contains("stroke-width=\"6.25\""));
         assert!(block_svg.contains("data-screen-stroke-width=\"0.944882\""));

@@ -1,5 +1,6 @@
 //! Review artifacts are generated from frozen byte snapshots, including invalid
 //! sources. A blocked report is retained; the original repository is read-only.
+use super::export_set::publish;
 use miette::{IntoDiagnostic, Result, miette};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -38,19 +39,21 @@ pub fn export(
                 continue;
             }
         };
-        let check = cad_check::check_project(&frozen.root);
         let mut compatibility = Vec::new();
-        let source = if check.is_ok() {
-            match cad_model::load_project(&frozen.root) {
-                Ok(source) => Some(source),
-                Err(error) => {
-                    errors.push(format!("{role}: {error}"));
-                    None
+        let (check, source) = match cad_model::load_project(&frozen.root) {
+            Ok(loaded) => {
+                let report = cad_check::check_loaded_project(&loaded);
+                if report.is_ok() {
+                    (report, Some(loaded))
+                } else {
+                    errors.push(format!("{role}: CAD source validation failed"));
+                    (report, None)
                 }
             }
-        } else {
-            errors.push(format!("{role}: CAD source validation failed"));
-            None
+            Err(_) => {
+                errors.push(format!("{role}: CAD source validation failed"));
+                (cad_check::check_project(&frozen.root), None)
+            }
         };
         for (ordinal, source_file) in frozen
             .identity
@@ -329,23 +332,13 @@ fn render_side(
         )?);
     }
     for (ordinal, (drawing, layout)) in selections.iter().enumerate() {
-        let mut view = source.clone();
-        view.drawings
-            .iter_mut()
-            .find(|d| d.name == *drawing)
-            .expect("selected drawing")
-            .layouts
-            .active_layout = layout.expect("selected layout").into();
-        let svg = cad_render_svg::render_drawing_svg(&view, drawing).into_diagnostic()?;
+        let svg = cad_render_svg::render_drawing_layout_svg(source, drawing, *layout)
+            .into_diagnostic()?;
         let artifact = format!("{role}.{:03}.svg", ordinal + 1);
         files.push(publish(directory, &artifact, svg.as_bytes())?);
         pages.push(json!({"role":role,"page":ordinal+1,"drawing":drawing,"layout":layout,"artifact":artifact}));
     }
     Ok(())
-}
-fn publish(directory: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
-    cad_edit::atomic_publish(&directory.join(name), bytes, false).into_diagnostic()?;
-    Ok(json!({"path":name,"bytes":bytes.len(),"blake3":blake3::hash(bytes).to_hex().to_string()}))
 }
 fn md(text: &str) -> String {
     text.chars()

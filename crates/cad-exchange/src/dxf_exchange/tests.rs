@@ -366,3 +366,77 @@ fn per_entity_and_global_linetype_scaling_is_preserved_at_import_layout_scale() 
     assert!((stroke.dash[0] - 1.2).abs() < 1e-10);
     assert!((stroke.dash[1] - 0.6).abs() < 1e-10);
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::with_cases(48)
+    })]
+
+    #[test]
+    fn prop_dxf_vertical_text_alignment_converts_commutatively_to_baseline(
+        loc_x in -5000.0_f64..5000.0,
+        loc_y in -5000.0_f64..5000.0,
+        align_x in -5000.0_f64..5000.0,
+        align_y in -5000.0_f64..5000.0,
+        height in 1.0_f64..500.0,
+        rotation in -360.0_f64..360.0,
+        upside_down in proptest::prelude::any::<bool>(),
+        h_idx in 0_usize..3,
+        v_idx in 0_usize..4,
+    ) {
+        use dxf::enums::{HorizontalTextJustification as H, VerticalTextJustification as V};
+        let horizontal = [H::Left, H::Center, H::Right][h_idx];
+        let (vertical, fraction) = [
+            (V::Baseline, 0.0),
+            (V::Bottom, 0.0),
+            (V::Middle, 0.5),
+            (V::Top, 1.0),
+        ][v_idx];
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        drawing.header.default_drawing_units = Units::Centimeters; // scale = 10.0 mm/cm
+        let mut text = dx::Text {
+            location: point([loc_x, loc_y]),
+            second_alignment_point: point([align_x, align_y]),
+            text_height: height,
+            value: "Prop".into(),
+            horizontal_text_justification: horizontal,
+            vertical_text_justification: vertical,
+            rotation,
+            ..Default::default()
+        };
+        text.set_is_text_upside_down(upside_down);
+        drawing.add_entity(dx::Entity::new(dx::EntityType::Text(text)));
+        let imported = import(&encoded(&drawing), "prop_text", None).unwrap();
+        proptest::prop_assert!(imported.report.blockers.is_empty());
+        let source = imported.source.unwrap();
+        let cad_model::Entity::Text { at, rotation_deg, mirror_y, .. } =
+            &source.drawings[0].entities[0].entity
+        else {
+            panic!("expected imported text");
+        };
+        proptest::prop_assert!((*rotation_deg - rotation).abs() < 1e-6);
+        proptest::prop_assert_eq!(*mirror_y, upside_down);
+        let base_anchor = if horizontal == H::Left && vertical == V::Baseline {
+            [loc_x * 10.0, loc_y * 10.0]
+        } else {
+            [align_x * 10.0, align_y * 10.0]
+        };
+        let dir = if upside_down { -1.0 } else { 1.0 };
+        let shift = -fraction * height * 10.0 * dir;
+        let rad = rotation.to_radians();
+        let expected = [
+            base_anchor[0] - shift * rad.sin(),
+            base_anchor[1] + shift * rad.cos(),
+        ];
+        proptest::prop_assert!((at[0] - expected[0]).abs() < 1e-4, "{at:?} vs {expected:?}");
+        proptest::prop_assert!((at[1] - expected[1]).abs() < 1e-4, "{at:?} vs {expected:?}");
+        let has_approx_warn = imported
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.code == "text_vertical_alignment_approximation");
+        proptest::prop_assert_eq!(has_approx_warn, vertical != V::Baseline);
+    }
+}

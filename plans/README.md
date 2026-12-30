@@ -1,66 +1,33 @@
-# Implementation Plans
+# 実装計画一覧
 
-Plans 001–010 originated from the `improve` skill on 2026-07-13 against commit
-`cc8694e`. Plan 011 tracks the subsequent Jw_cad feature and Git integration work.
-Check each plan against the current source before editing, and preserve existing
-uncommitted changes. The status table is a summary; each plan contains its detailed
-scope and validation evidence.
+計画 001–010 は 2026-07-13 にコミット `cc8694e` に対して作成された基盤改善計画であり、計画 011 はその後の Jw_cad 機能同等性および Git ネイティブ連携の拡張を追跡しています。編集前には必ず現行ソースと照合し、既存の未コミット変更を保持してください。以下の表は要約であり、詳細なスコープと検証記録は各計画ファイルに記載されています。
 
-See the [current contracts and release gates](../plan.md) and
-[documentation index](../docs/README.md) for related material.
+現行の正本契約とリリースゲートは [現在の契約とリリースゲート (`../plan.md`)](../plan.md)、関連ガイドは [ドキュメント案内 (`../docs/README.md`)](../docs/README.md) を参照してください。
 
-## Execution order & status
+## 実行順序とステータス
 
-| Plan | Title | Priority | Effort | Depends on | Status |
-|------|-------|----------|--------|------------|--------|
-| 001 | Make every project write safe and atomic | P1 | L | — | COMPLETED |
-| 002 | Make history, project switching, and export revisions coherent | P1 | M | 001 | COMPLETED |
-| 003 | Add a real desktop verification gate and reproducible CI | P1 | M-L | 001, 002 | COMPLETED |
-| 004 | Establish one canonical layout/source contract | P1 | M | 001 | COMPLETED |
-| 005 | Reduce desktop watcher and Git HEAD review overhead | P2 | M | 001–004 | COMPLETED |
-| 006 | Make PDF output preserve canonical drawing styles | P1 | M | 001–005 | IN PROGRESS |
-| 007 | Preserve JWW display and print palettes | P1 | M | 004, 006 | IN PROGRESS |
-| 008 | Preserve JWW v600 originals and reject incompatible edits | P1 | L | 001, 004, 007 | IN PROGRESS |
-| 009 | Preserve mapped JWW v600 record fields across edits | P1 | L | 008 | IN PROGRESS |
-| 010 | Make canonical source directly editable by AI and lint JWW v600 output | P1 | L | 008, 009 | IN PROGRESS |
-| [011](011-jwcad-parity.md) | Jw_cad feature parity and Git integration | P1–P3 | — | See plan | IN PROGRESS |
+| 計画 | タイトル | 優先度 | 規模 | 依存 | 状態 |
+|------|----------|--------|------|------|------|
+| 001 | すべてのプロジェクト書き込みの安全性・原子化 | P1 | L | — | COMPLETED |
+| 002 | 履歴・プロジェクト切替・出力リビジョンの一貫化 | P1 | M | 001 | COMPLETED |
+| 003 | 実デスクトップ検証ゲートと再現可能な CI の構築 | P1 | M-L | 001, 002 | COMPLETED |
+| 004 | 単一の正規レイアウト・正本契約の確立 | P1 | M | 001 | COMPLETED |
+| 005 | デスクトップ監視と Git HEAD レビュー負荷の削減 | P2 | M | 001–004 | COMPLETED |
+| 006 | PDF 出力での正規描画スタイル・OFL 日本語フォント保持 | P1 | M | 001–005 | COMPLETED |
+| 007 | JWW 画面表示パレットと印刷パレットの両立保持 | P1 | M | 004, 006 | COMPLETED（コーパス拡充継続） |
+| 008 | JWW v600 原本バイト保全と非互換編集の fail-closed 拒否 | P1 | L | 001, 004, 007 | COMPLETED（コーパス拡充継続） |
+| 009 | 編集をまたいだ JWW v600 マップ済みレコード属性の保持 | P1 | L | 008 | COMPLETED（ヘッダ編集はコーパス待ち） |
+| 010 | AI 直接編集契約の確立と JWW v600 ターゲット検査 | P1 | L | 008, 009 | COMPLETED（コーパス拡充継続） |
+| [011](011-jwcad-parity.md) | Jw_cad 機能差解消と Git ネイティブ連携 | P1–P3 | — | 計画参照 | IN PROGRESS（主要機能実装済・残課題追跡中） |
 
-## Dependency notes
+## 依存関係と到達状況のメモ
 
-- Plan 001 must land first because Plans 002–004 exercise the same publish and
-  rollback paths and must not preserve multiple incompatible implementations.
-- Plan 002 depends on the common writer and safety checks from Plan 001.
-- Plan 003 depends on the stable transport and revision contracts from Plans
-  001 and 002 so its smoke tests assert the final behavior rather than mocks.
-- Plan 004 can be implemented after Plan 001, but its fixtures should be used
-  by Plan 003.
-- Plan 005 relies on the canonical source manifest established by Plan 004 and
-  keeps the safety and desktop gates from Plans 001–003 unchanged.
-- Plan 006 relies on the canonical layout and source contracts and shares the
-  resolved layer/pen style between SVG and PDF.
-- Plan 007 extends that style contract with distinct display and print colors
-  and preserves the JWW v600 basic palette through import/export.
-- Plan 008 adds byte-exact original retention and a fail-closed compatibility
-  boundary verified by file-level fixtures.
-- Plan 009 adds a hash-verified per-record mapping so compatible text,
-  dimension, point, solid, and block edits retain v600-only metadata. Header
-  edits remain gated by the fixture corpus and semantic re-import checks.
-- Plan 010 makes canonical TOML/NDJSON the documented AI editing surface,
-  adds target-aware linting, and makes normal v600 export best-effort.
+- **計画 001–006**: 原子交換・リカバリ保全・履歴マニフェスト・実ファイル macOS デスクトップ E2E・正規レイアウト契約・ネイティブ監視と Git HEAD キャッシュ・M+ 1p CID サブセット埋め込み PDF と外部パーサ/ラスタライザ CI 検証まで完了済み。
+- **計画 007–010**: 表示/印刷パレット分離、原本 JWW のバイト完全保持、`interop/jww/records.ndjson` によるレコード単位来歴保持、`SOURCE_FORMAT.md` / `AGENTS.md` による AI 直接編集契約、`--target jww-v600` 検査および best-effort / `--strict` 出力まで実装完了。残作業はライセンスクリアな公開 JWW フィクスチャコーパス（ソリッド各種・寸法・ブロック・ハッチ）の追加検証。
+- **計画 011**: 参照寸法、ブロックエディタ、ハッチ、シートビューポート、縦書き注記、文字一括編集、計測、2.5D 日影/天空計算、DXF/JWS 境界変換、ポータブル部品クリップボード、選択 `git-stage` / `git-commit` / `git-merge-apply` / `entity-blame` / `review-bundle` まで実装済み。非均等ブロック倍率や JWK 等の残項目を [`011-jwcad-parity.md`](011-jwcad-parity.md) で管理する。
+- **高速化とプロパティベース検証**: ポリライン/ハッチ自己交差のスタック高速経路 + R-tree 空間索引、`ProjectEntityIndex` による $O(1)$ 参照寸法解決、PDF 一括検査とフォントサブセットメモ化、および `proptest` による幾何・編集・差分・出力不変条件スイートを統合済み。
+- 外部 Windows / Jw_cad 実機確認は任意の追加証拠であり、リリースゲートの必須要件とはしない。
 
-## Deferred work
+## 検討の上で採用しなかった事項
 
-Plans 001-005 are complete. Plans 006-009 retain follow-up corpus work. Plan 010
-replaces the application-specific gate with hashed file-level conformance.
-
-- Geometry self-intersection checks now use an R-tree to prune candidate pairs;
-  overlapping envelopes can still require quadratic work. Native watcher
-  selection, Git HEAD caching, canonical PDF drawing styles, embedded/subset
-  OFL Japanese fonts, and external PDF parsing in CI are complete.
-- External application checks are optional evidence, not a release gate.
-
-## Findings considered and rejected
-
-- Arbitrary user-selected import/export paths were not treated as a standalone
-  vulnerability because the product intentionally exposes file dialogs. Plan
-  001 still validates project-internal write destinations and symlinks.
+- ファイルダイアログでユーザーが明示選択する任意の外部入出力パス自体は脆弱性とは扱わない（ただしプロジェクト内部の正本・来歴・履歴・Git メタデータへの上書きやシンボリックリンク脱出は計画 001 および `cad-exchange::files` で厳格に拒否する）。

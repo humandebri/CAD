@@ -20,3 +20,6 @@ blake3.workspace = true
 geo = { workspace = true, features = ["earcutr"] }
 tempfile.workspace = true
 rustix.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

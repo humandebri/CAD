@@ -65,8 +65,8 @@ pub fn plan(
             "Viewport editing requires an existing layouts.toml",
         ));
     }
-    source.drawings[index].layouts.active_layout = layout.into();
-    let svg = cad_render_svg::render_drawing_svg(&source, drawing).map_err(invalid)?;
+    let svg = cad_render_svg::render_drawing_layout_svg(&source, drawing, Some(layout))
+        .map_err(invalid)?;
     if cad_model::source_manifest(&root).map_err(invalid)? != files {
         return Err(invalid("Sheet source changed during preview"));
     }

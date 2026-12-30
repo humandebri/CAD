@@ -2,7 +2,76 @@
 
 use crate::{Entity, EntityId, EntityRecord, Point, ProjectSource};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Pre-indexed entity lookup across all drawings and blocks in a loaded `ProjectSource`.
+/// Reduces associated-dimension scope & anchor resolution from $O(N)$ per query to $O(1)$.
+pub struct ProjectEntityIndex<'a> {
+    scopes: Vec<HashMap<&'a str, &'a Entity>>,
+    entity_scope: HashMap<&'a str, Result<usize, ()>>,
+}
+
+impl<'a> ProjectEntityIndex<'a> {
+    #[must_use]
+    pub fn new(project: &'a ProjectSource) -> Self {
+        let total_scopes = project.drawings.len() + project.blocks.len();
+        let total_entities: usize = project
+            .drawings
+            .iter()
+            .map(|d| d.entities.len())
+            .sum::<usize>()
+            + project
+                .blocks
+                .values()
+                .map(|b| b.entities.len())
+                .sum::<usize>();
+        let mut scopes = Vec::with_capacity(total_scopes);
+        let mut entity_scope: HashMap<&'a str, Result<usize, ()>> =
+            HashMap::with_capacity(total_entities);
+        for records in project
+            .drawings
+            .iter()
+            .map(|d| d.entities.as_slice())
+            .chain(project.blocks.values().map(|b| b.entities.as_slice()))
+        {
+            let scope_idx = scopes.len();
+            let mut scope_map = HashMap::with_capacity(records.len());
+            for record in records {
+                let id = record.entity.id().as_str();
+                if let std::collections::hash_map::Entry::Vacant(vacant) = scope_map.entry(id) {
+                    vacant.insert(&record.entity);
+                    match entity_scope.entry(id) {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(Ok(scope_idx));
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut entry) => {
+                            let _ = entry.insert(Err(()));
+                        }
+                    }
+                }
+            }
+            scopes.push(scope_map);
+        }
+        Self {
+            scopes,
+            entity_scope,
+        }
+    }
+
+    fn scope_for_dimension(
+        &self,
+        entity: &Entity,
+    ) -> Result<&HashMap<&'a str, &'a Entity>, String> {
+        match self.entity_scope.get(entity.id().as_str()) {
+            None => Err(format!(
+                "dimension {} is not in a drawing or block",
+                entity.id().as_str()
+            )),
+            Some(Err(())) => Err("dimension ID occurs in multiple scopes".to_owned()),
+            Some(Ok(idx)) => Ok(&self.scopes[*idx]),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +206,18 @@ pub fn resolve_dimension_anchor(
     anchor: &DimensionAnchor,
     scope: &[EntityRecord],
 ) -> Result<Point, String> {
+    resolve_dimension_anchor_with(anchor, |entity_id| {
+        scope
+            .iter()
+            .find(|r| r.entity.id() == entity_id)
+            .map(|r| &r.entity)
+    })
+}
+
+fn resolve_dimension_anchor_with<'a>(
+    anchor: &DimensionAnchor,
+    lookup: impl Fn(&EntityId) -> Option<&'a Entity>,
+) -> Result<Point, String> {
     let point = match anchor {
         DimensionAnchor::Fixed { point } => *point,
         DimensionAnchor::Entity {
@@ -144,16 +225,12 @@ pub fn resolve_dimension_anchor(
             feature,
             index,
         } => {
-            let entity = &scope
-                .iter()
-                .find(|r| r.entity.id() == entity_id)
-                .ok_or_else(|| {
-                    format!(
-                        "measurement: missing entity {} in the same scope",
-                        entity_id.as_str()
-                    )
-                })?
-                .entity;
+            let entity = lookup(entity_id).ok_or_else(|| {
+                format!(
+                    "measurement: missing entity {} in the same scope",
+                    entity_id.as_str()
+                )
+            })?;
             match (entity, feature) {
                 (Entity::Line { p1, .. }, DimensionFeature::Start) => *p1,
                 (Entity::Line { p2, .. }, DimensionFeature::End) => *p2,
@@ -304,6 +381,50 @@ pub fn evaluate_dimension(
     project: &ProjectSource,
     entity: &Entity,
 ) -> Result<DimensionEvaluation, String> {
+    let scope = if matches!(
+        entity,
+        Entity::Dimension {
+            measurement: Some(_),
+            ..
+        }
+    ) {
+        Some(dimension_scope(project, entity)?)
+    } else {
+        None
+    };
+    evaluate_dimension_with_resolver(project, entity, |anchor| {
+        resolve_dimension_anchor(anchor, scope.unwrap_or(&[]))
+    })
+}
+
+pub fn evaluate_dimension_with_index(
+    project: &ProjectSource,
+    index: &ProjectEntityIndex<'_>,
+    entity: &Entity,
+) -> Result<DimensionEvaluation, String> {
+    let scope = if matches!(
+        entity,
+        Entity::Dimension {
+            measurement: Some(_),
+            ..
+        }
+    ) {
+        Some(index.scope_for_dimension(entity)?)
+    } else {
+        None
+    };
+    evaluate_dimension_with_resolver(project, entity, |anchor| {
+        resolve_dimension_anchor_with(anchor, |id| {
+            scope.and_then(|map| map.get(id.as_str()).copied())
+        })
+    })
+}
+
+fn evaluate_dimension_with_resolver(
+    project: &ProjectSource,
+    entity: &Entity,
+    resolve: impl Fn(&DimensionAnchor) -> Result<Point, String>,
+) -> Result<DimensionEvaluation, String> {
     let Entity::Dimension {
         style,
         measurement,
@@ -332,12 +453,6 @@ pub fn evaluate_dimension(
     if !offset.is_finite() {
         return Err("dimension offset is non-finite".to_owned());
     }
-    let scope = if measurement.is_some() {
-        dimension_scope(project, entity)?
-    } else {
-        &[]
-    };
-    let resolve = |anchor: &DimensionAnchor| resolve_dimension_anchor(anchor, scope);
     let resolved_angle;
     let measurement = if let Some(DimensionMeasurement::AngleLines {
         first_start,
@@ -518,6 +633,23 @@ pub fn dimension_primitives(
     entity: &Entity,
 ) -> Result<Vec<Entity>, String> {
     let evaluated = evaluate_dimension(project, entity)?;
+    dimension_primitives_from_evaluation(project, entity, evaluated)
+}
+
+pub fn dimension_primitives_with_index(
+    project: &ProjectSource,
+    index: &ProjectEntityIndex<'_>,
+    entity: &Entity,
+) -> Result<Vec<Entity>, String> {
+    let evaluated = evaluate_dimension_with_index(project, index, entity)?;
+    dimension_primitives_from_evaluation(project, entity, evaluated)
+}
+
+fn dimension_primitives_from_evaluation(
+    project: &ProjectSource,
+    entity: &Entity,
+    evaluated: DimensionEvaluation,
+) -> Result<Vec<Entity>, String> {
     let Entity::Dimension {
         schema_version,
         id,
@@ -610,9 +742,7 @@ pub fn dimension_text_anchor(
     style: &crate::TextStyleDef,
     rotation_deg: f64,
 ) -> Point {
-    let count = label.chars().count();
-    let length =
-        (count as f64 * style.width + count.saturating_sub(1) as f64 * style.spacing).max(0.0);
+    let length = crate::text_cell_length(label, style);
     let shift = match style.align {
         crate::TextAlign::Left => -length / 2.0,
         crate::TextAlign::Center => 0.0,

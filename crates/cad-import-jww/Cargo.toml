@@ -21,3 +21,4 @@ ulid.workspace = true
 [dev-dependencies]
 cad-render-svg.workspace = true
 insta.workspace = true
+proptest.workspace = true

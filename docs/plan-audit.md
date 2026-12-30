@@ -23,7 +23,7 @@ cargo run -p cad-plan-audit -- drawing-projects/house-plan/cad \
 
 ## 対応台帳
 
-スキーマは `cad-plan-audit/1`。実装の型は `crates/cad-plan-audit/src/lib.rs`、現在の住宅の実例は `drawing-projects/house-plan/notes/plan-audit-ledger.json`。未知フィールドは拒否する。単位はモデル上のmm、座標はCADと同じ向き。台帳の作成・資料照合は `cad-plan-audit` スキルが担当し、静的CLIが反復計算する。
+スキーマは `cad-plan-audit/1`。実装の型は `crates/cad-plan-audit/src/lib.rs`、現在の住宅の実例は `drawing-projects/house-plan/notes/plan-audit-ledger.json`。未知フィールドは拒否する。単位はモデル上のmm、座標はCADと同じ向き。台帳の作成・資料照合はエージェントまたは設計者が [`cad-drawing-check`](../.agents/skills/cad-drawing-check/SKILL.md) 等の手順で行い、静的CLI `cad-audit`（`crates/cad-plan-audit`）が反復計算する。
 
 ```json
 {

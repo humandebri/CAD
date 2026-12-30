@@ -1,156 +1,257 @@
 # CAD
 
-Git-native CAD source tooling for Jw_cad-style 2D architectural drafting, designed so both humans and coding agents can edit, validate, diff, and review drawings safely.
+Jw_cad 風の 2D 建築作図を、人間とコーディングエージェントの双方が安全に直接編集・厳格検査・意味差分比較・レビューできるよう再設計した Git ネイティブ CAD ツール群です。
 
 ![2D CAD SVG/PDF Output Preview](docs/assets/preview-2d-cad.png)
 
-> **Key Highlights**: Rust core & transactional editor · AI-editable NDJSON/TOML source of truth (`SOURCE_FORMAT.md`) · Strict validation & semantic Git diff · Jw_cad (`JWW`) boundary import/export · Styled PDF & SVG output · Architecture decisions documented in [`ADR.md`](ADR.md)
+> **主な特徴**: Rust 製コアとトランザクション編集エンジン · AI が直接編集可能な NDJSON / TOML 正本（[`SOURCE_FORMAT.md`](SOURCE_FORMAT.md)） · 厳格チェッカー（全 87 診断コード）と永続 ID ベースの意味付き Git 差分 · Jw_cad（`JWW` / `JWS`）および平面 `DXF` の境界入出力 · スタイル保持 SVG / M+ 1p フォントサブセット埋め込み PDF 直接出力 · 設計判断の記録（[`ADR.md`](ADR.md)）
 
-See the [documentation index](docs/README.md) for drafting guides, source contracts,
-compatibility evidence, and implementation plans.
+作図ガイド、正本編集契約、互換性検証記録、実装計画の一覧は **[ドキュメント案内 (`docs/README.md`)](docs/README.md)** を参照してください。エージェント向けの直接編集・検証規則は **[`AGENTS.md`](AGENTS.md)** に定義されています。
 
-## Current Phase
+## 目次
 
-The drafting workspace uses schema 0.3, with transactional editing, canonical layouts, native
-desktop watching, cached Git review, real-file macOS GUI verification, and
-styled PDF output suitable for Jw_cad migration review.
+1. [現在のフェーズと正本契約](#現在のフェーズと正本契約)
+2. [クイックスタート](#クイックスタート)
+3. [リポジトリ構成](#リポジトリ構成)
+4. [作図・編集ワークフロー](#作図編集ワークフロー)
+5. [デスクトップアプリ（Tauri / macOS）](#デスクトップアプリtauri--macos)
+6. [CLI リファレンス（`cadc` 全 35 サブコマンド・`cad-audit`）](#cli-リファレンスcadc-全-35-サブコマンドcad-audit)
+7. [境界形式と出力仕様（JWW / JWS / DXF / PDF）](#境界形式と出力仕様jww--jws--dxf--pdf)
+8. [Git ネイティブ連携・部品クリップボード・レビューバンドル](#git-ネイティブ連携部品クリップボードレビューバンドル)
+9. [検証ゲートとプロパティベース不変条件テスト](#検証ゲートとプロパティベース不変条件テスト)
+10. [チェッカー診断コード一覧（全 87 コード）](#チェッカー診断コード一覧全-87-コード)
+11. [対象外（Out of Scope）](#対象外out-of-scope)
 
-Schema 0.3 is the only editable project format; no legacy reader or migration
-command is provided. Repository samples and JWW imports produce this format.
+---
 
-## Drafting workflow
+## 現在のフェーズと正本契約
 
-`rectangle`, `endpoint`, `stretch`, `scale`, `fillet`, `chamfer`, and `rectangular_array`
-are available from the toolbar and command bar. Select two lines before a
-fillet/chamfer and pick the retained side of each. Stretch takes two selection
-rectangle corners, a base point, and a destination; it moves only enclosed
-line/polyline vertices, or whole enclosed non-line entities. Hidden and locked
-entities are excluded. Circle/arc trimming and concentric offsets use the same
-geometry functions as curve snapping. Offset creates new entities.
+現在のワークスペースは **Schema `0.3`** を唯一の正本フォーマットとして使用します。旧スキーマの読み込み・自動移行・フォールバックは提供しません。リポジトリ同梱サンプル（`examples/`）および JWW / JWS / DXF インポートはすべて Schema `0.3` プロジェクトを生成します。
 
-Scale transforms selected geometry uniformly about a picked base point with a
-finite positive factor. Radii, dimension offsets, and per-entity block, hatch,
-and point scales follow it; shared paper-unit text and line styles stay unchanged.
-Referenced dimensions continue following their source geometry. Preview, layer
-permissions, source revision checks, and Undo/Redo use the common edit transaction.
+- **編集可能な正本パス**: `cad.project.toml`、`rules/*.toml`、`drawings/*/layouts.toml`、`drawings/*/entities.ndjson`、`blocks/*/definition.toml`、`blocks/*/entities.ndjson`
+- **アプリ管理データ**: `comments/*.ndjson`（正本の一部ですが AI の直接編集対象外）
+- **非編集領域**: `interop/`（JWW 原本・来歴マニフェスト）、`build/`、`.cad-history/`、`.cad-recovery/`、および生成された SVG / PDF / JWW / DXF / PNG
 
-Use selected attributes acquires the selected entity's layer and pen plus its
-applicable text/dimension style or fill for subsequent drawing. It copies no
-geometry and writes no source. The acquired layer overrides the active layer;
-choosing another active layer drops that override. Clear acquired attributes
-restores defaults. Both actions cancel a current draft, and missing references
-discard the acquired settings. New rectangles and block references support an
-explicit pen as well as ordinary created primitives.
+---
 
-Desktop's Text search and batch edits panel searches literal, case-sensitive
-annotation text in the active drawing or selected entities. It shows the match
-count, replacement text and target style before preview/apply. Style-only changes
-preserve the annotation content and geometry. Changed inputs or sources discard
-the candidate; dimension labels and block contents are excluded.
+## クイックスタート
 
-CLI style-only changes use `generate PROJECT --drawing NAME --text-style
---request REQUEST.json --out EDIT.json` with `{"style":"STYLE","entity_ids":[]}`.
-An empty ID list targets every annotation in that drawing. Use the resulting
-revision-bound request with `edit` to preview and apply the transaction.
+### CLI による基本フロー（MVP Flow）
 
-Building tools' `calculated_text` evaluates finite scalar arithmetic with `+`,
-`-`, `*`, `/`, parentheses and scientific notation, then formats an annotation
-with 0–12 decimal places and an explicit prefix/suffix. Division by zero,
-overflow, underflow and excessive nesting are errors. It uses binary f64
-arithmetic; units are supplied by the user. The resulting text does not retain
-an expression dependency or recalculate automatically.
+1. `examples/house-small/drawings/plan_1f/entities.ndjson` を編集します（既存図形の `id` は維持）。
+2. 数値正規化:
+   ```bash
+   cargo run -p cad-cli -- format examples/house-small
+   ```
+3. 正本厳格検査:
+   ```bash
+   cargo run -p cad-cli -- check examples/house-small --target cad --format json --out examples/house-small/build/check.json
+   ```
+4. SVG 描画:
+   ```bash
+   cargo run -p cad-cli -- render examples/house-small --format svg --out examples/house-small/build/plan_1f.svg
+   ```
+5. PDF 出力:
+   ```bash
+   cargo run -p cad-cli -- export-pdf examples/house-small --drawing plan_1f --out examples/house-small/build/plan_1f.pdf
+   ```
+6. 意味差分（JSON / 重ね合わせ SVG）出力:
+   ```bash
+   cargo run -p cad-cli -- diff examples/house-small examples/house-small-modified --format json --out examples/house-small/build/diff.json
+   cargo run -p cad-cli -- diff examples/house-small examples/house-small-modified --format svg --out examples/house-small/build/plan_1f.diff.svg
+   ```
+7. ブラウザビューアまたは Tauri デスクトップアプリの起動:
+   ```bash
+   pnpm --dir apps/viewer dev           # http://127.0.0.1:5173/
+   pnpm --dir apps/viewer desktop:dev   # Tauri デスクトップアプリ（macOS）
+   ```
 
-Building tools can create a circle of a specified radius tangent to two selected
-straight lines, choosing the center nearest a supplied point. The warning and
-preview show that tangency uses infinite line extensions. Parallel or nearly
-parallel lines and coordinates with insufficient precision are rejected.
+---
 
-The drafting parameter panel supplies distances, angles, text, hatch settings,
-and block placement. A preview is not a save: Enter or Apply confirms it and
-Esc cancels it. Backspace removes the last draft point; Enter or Space while
-idle repeats the last successful drafting command, never deletion or export.
-The command bar also accepts `x,y`, `@dx,dy`, and `@distance<angle`.
-
-Dimensions can be fixed or reference geometry in the same drawing/block.
-Endpoints, polyline vertices and segment midpoints, curve midpoints, centers,
-and quadrants can follow their source geometry; other picked points remain fixed.
-Aligned, horizontal, vertical, chained, baseline, angular, radius, and diameter
-dimensions use the common model evaluator for checking and output. An edit
-that invalidates a reference stops for an explicit detach-or-delete decision;
-external dangling references are checker errors, never silently repaired.
-Dimension-driven geometry and references into a placed block are not supported.
-
-Block creation captures selected geometry at a chosen base point. Its contents
-can be staged in the block editor (including new lines, polylines, circles, arcs,
-ellipses, text, points, and hatches), saved for all placements, or duplicated as
-an independent definition. Placement offers rotation, positive uniform scale,
-and reflection. Hatch vertices are completed with Enter, or use enclosed-region
-pickup; gaps are not healed. Curved hatch boundaries become polygon loops within
-the documented geometry tolerance and expansion limit, not associative boundaries.
-
-See [the acceptance drawing and checklist](docs/cad-acceptance.md) for automatic
-checks and the remaining Jw_cad display/print acceptance work.
-
-See [the Jw_cad gap analysis and Git integration proposals](docs/jwcad-gap-analysis.md)
-for implementation candidates and their acceptance conditions. For agent-driven
-drawing work, use [cad-drafting](.agents/skills/cad-drafting/SKILL.md) to edit
-canonical source and [cad-review](.agents/skills/cad-review/SKILL.md) to review
-drawing revisions.
-
-For direct editing, see [source schemas, coordinate conversion, drafting helpers,
-and checked image previews](docs/direct-edit.md). The helpers produce ordinary
-NDJSON candidates; canonical TOML/NDJSON remains the editable source of truth.
-
-## Layout
+## リポジトリ構成
 
 ```text
 crates/
-  cad-model
-  cad-check
-  cad-render-svg
-  cad-render-pdf
-  cad-diff
-  cad-git
-  cad-toolkit
-  cad-exchange
-  cad-jww-codec
-  cad-import-jww
-  cad-export-jww
-  cad-edit
-  cad-cli
-  cad-plan-audit
+  cad-model          # Schema 0.3 型定義・正本ローダ・スタイル解決・寸法評価・JSON Schema 生成
+  cad-check          # 正本および JWW v600 出力互換性の厳格チェッカー
+  cad-render-svg     # 正規 SVG レンダラ（シートビューポート・メタデータ付与）
+  cad-render-pdf     # 直接 PDF レンダラ（M+ 1p CID サブセットフォント埋め込み・ベジェ曲線）
+  cad-diff           # 永続エンティティ ID と設定ファイルの型付き意味差分・重ね合わせ SVG
+  cad-git            # チェックアウト不要の Git スナップショット・選択 stage・commit・3-way merge・blame
+  cad-toolkit        # 作図生成・文字一括編集・計測・2.5D 日影/天空計算・クリップボード・部品一覧
+  cad-exchange       # 平面 ASCII DXF 入出力と安全な成果物パス検証
+  cad-jww-codec      # JWW バイナリヘッダ・クラス PID・エンティティ/ブロックデコーダ & v600 エンコーダ
+  cad-import-jww     # JWW / JWS インポータと原本・レコード来歴保全
+  cad-export-jww     # JWW v600 preserve / best-effort / strict エクスポータ
+  cad-edit           # CAS リビジョン検査・原子交換・履歴（Undo/Redo）・リカバリ・スナップ索引
+  cad-cli            # `cadc` コマンドラインツール（全 35 サブコマンド）
+  cad-plan-audit     # `cad-audit` 外部対応台帳ベースの建築干渉検査・修正候補生成 CLI
 apps/
-  viewer
+  viewer             # Preact / Vite フロントエンド + Tauri (`cad-desktop`) macOS バックエンド
 examples/
-  cad-acceptance
-  direct-edit-guide
-  house-small
-  house-small-modified
-  jww-fixtures
-docs/                 # User guides and validation evidence
-plans/                # Implementation plans and status
-scripts/              # Setup and verification gates
-.agents/skills/       # CAD drafting and review workflows
+  cad-acceptance     # 2D CAD 受入検査用プロジェクト
+  direct-edit-guide  # 直接編集スキーマ・全 12 エンティティ網羅サンプル
+  house-small        # 標準サンプルプロジェクト
+  house-small-modified # 差分比較用サンプルプロジェクト
+  jww-fixtures       # ハッシュ固定 JWW 互換性検証コーパス
+docs/                # 機能別ガイド・互換性証拠・検証記録
+plans/               # 実装計画（001–011）と進捗管理
+scripts/             # 環境セットアップ・ローカル CI ゲート・スキーマ検証スクリプト
+.agents/skills/      # エージェント用スキル（cad-drafting / cad-review / cad-drawing-check）
 ```
 
-Local drawing jobs live in `drawing-projects/`, with deliverables in `output/`.
-These directories are ignored by Git. `build/`, `target/`, and viewer `dist/`
-contain generated artifacts; repository fixtures belong in `examples/`.
+個別の作図案件は `drawing-projects/`、納品物は `output/`（いずれも Git 管理外）に配置し、リポジトリ共通フィクスチャ（`examples/`）と分離します。エージェントによる作図には [`cad-drafting`](.agents/skills/cad-drafting/SKILL.md)、版間レビューには [`cad-review`](.agents/skills/cad-review/SKILL.md)、建築図面の現状チェックには [`cad-drawing-check`](.agents/skills/cad-drawing-check/SKILL.md) を使用します。
 
-## Checks
+---
 
-On a fresh checkout, run `scripts/ci-bootstrap.sh` once to install the frozen
-viewer dependencies and Chromium. `scripts/ci-local.sh` only verifies the
-existing environment and does not rewrite tracked fixtures or install packages.
+## 作図・編集ワークフロー
 
-`scripts/ci-bootstrap.sh` is the only setup step. The repeatable local gate is:
+### 基本作図・変形コマンド
+
+ツールバーおよびコマンドバーから、線・ポリライン・長方形（`rectangle`）・円・円弧・楕円・文字・寸法・点の作成に加え、`endpoint`・`stretch`・`scale`・`fillet`・`chamfer`・`rectangular_array`・トリム・伸縮・複線（オフセット）・回転・鏡映を利用できます。
+
+- **フィレット / 面取り**: 2 本の直線を選択し、残す側を指定します。
+- **ストレッチ (`stretch`)**: 選択矩形の 2 頂点、基点、移動先を指定し、矩形内の線分/ポリライン頂点または完全に含まれる他図形のみを移動します（非表示・ロック層は除外）。
+- **拡大縮小 (`scale`)**: 基点と正の有限倍率で選択図形を均等変換します。半径・寸法オフセット・ブロック/ハッチ/点の個別倍率は追従し、紙上単位の共有文字・線種スタイルは維持されます。
+- **属性取得**: 選択図形のレイヤ・ペン・文字/寸法スタイル・塗りを後続作図へ引き継ぎます（図形コピーやファイル書き込みは発生しません）。
+- **コマンドバー入力**: コマンド名のほか、`x,y`（絶対座標）、`@dx,dy`（相対座標）、`@distance<angle`（極座標）を受け付けます。`Enter` / `Apply` で確定、`Esc` で取消、`Backspace` で直前点取消、待機中の `Enter` / `Space` で直前の作図コマンドを繰り返します（削除や出力は繰り返しません）。
+
+### 文字検索・一括置換・計算文字列・接円・建築補助ツール
+
+- **文字検索・一括編集**: アクティブ図面または選択図形の注記文字列を大文字小文字区別でリテラル検索し、置換文字列・文字スタイル・書字方向（横書き / 縦書き `vertical_upright`）をプレビューして一括適用します（寸法ラベルとブロック内部は対象外）。詳細は [注記の縦書き](docs/annotation-writing.md) を参照してください。
+- **計算文字列 (`calculated_text`)**: `+`, `-`, `*`, `/`, 括弧、指数表記による有限 `f64` 四則演算を評価し、小数桁（0–12 桁）と接頭辞・接尾辞付きの注記を生成します（ゼロ除算やオーバーフローは拒否。数式依存は保持しません）。
+- **二線接円・外部点接線・分割点・二線・中心線・ベジェ近似**: Building tools および `cadc generate` からプレビュー付きの一括編集トランザクションとして生成できます。
+- **2.5D 投影・日影・水平天空図 (`analyze-massing` / `generate --analysis-out`)**: 柱状体モデルからアクソメ投影、平坦地日影図、水平天空図を計算し、計算条件・結果・正本リビジョンを外部 JSON レポートに保存します（法規適合判定は行いません）。詳細は [2.5D投影・日影・水平天空](docs/massing-calculations.md) を参照してください。
+
+### 参照寸法・ブロック・ハッチング・混在縮尺シート・計測
+
+- **固定寸法と参照寸法**: 同一図面または同一ブロック内の図形特徴点（端点、ポリライン頂点・線分中点、円弧/楕円の始点・終点・中点・中心・象限点 0–3・半径点）を参照でき、元の図形編集に自動追従します。直線・水平・垂直・連段・累進・角度・半径・直径寸法を共通評価器で処理します。参照先が削除・曖昧化する編集では固定座標への解除（detach）または削除の明示選択を求め、外部編集による参照切れはチェッカーエラーとして検出します。
+- **ブロック編集**: 選択図形と基点からブロック定義を作成し、ブロックエディタ内でプリミティブを追加・編集して全配置へ反映、または別定義として複製できます。配置時は回転・正の均等倍率・X/Y 鏡映に対応します。
+- **ハッチング**: `pattern` は `solid`・`parallel`・`cross` のみを受け付け、`fill` には `rules/styles.toml` で定義された色 ID が必須です。複数ループは偶奇規則（even-odd）で処理し、線ハッチは 1 系統あたり最大 20,000 本の上限を超えると描画・出力を停止します。閉領域ピックにも対応します（隙間は自動補完しません）。
+- **一枚内の混在縮尺 (`sheet-viewports`)**: モデル座標を変更せず、用紙 mm 単位の配置・クリップ領域・個別縮尺・レイヤフィルタを持つ複数ビューポートを 1 枚の SVG / PDF シート上に構成できます（JWW 出力では未検証のためブロックされます）。詳細は [一枚内の混在縮尺](docs/sheet-viewports.md) を参照してください。
+- **幾何計測 (`measure`)**: 長さ合計と面積（単純合計 `sum` または重なりを除いた `union`、曲線の多角形近似公差と面積誤差推定付き）を JSON / CSV で出力し、未対応図形は明示除外して報告します。
+
+直接編集用の JSON Schema 生成・座標系確認・反復作図ヘルパーは [直接編集の作図支援](docs/direct-edit.md) を参照してください。受入図面の確認状況は [2D CAD受入図面](docs/cad-acceptance.md)、Jw_cad との機能差分析は [Jw_cadとの差とGit連携の候補](docs/jwcad-gap-analysis.md) にまとめられています。
+
+---
+
+## デスクトップアプリ（Tauri / macOS）
+
+デスクトップアプリは HTTP サーバを立てず、Tauri `invoke` コマンドから Rust クレートを直接呼び出します。
+
+```bash
+pnpm --dir apps/viewer desktop:dev
+pnpm --dir apps/viewer desktop:build   # target/release/bundle/macos/ に arm64 バンドルを生成
+```
+
+- **プロジェクト作成・図面管理**: `New Project`（A3 / A4、縦 / 横、縮尺 1:20 / 1:50 / 1:100 / 1:200、既定は A3 横 1:100）、空白図面追加、ID 再採番付きの図面複製に対応します。既存フォルダは上書きしません。
+- **ネイティブファイル監視と自動レビュー**: 正本 TOML / NDJSON の変更を 250ms デバウンスで検知し、検査・SVG 描画・`HEAD vs working tree` 意味差分を自動再実行します（`build/` や `.git/` は監視対象外）。一時的な構文エラー時は直前の正常 SVG とズーム・選択状態を維持します。
+- **Jw_cad 風レイヤワークスペースとナビゲーション**: レイヤグループの展開・検索・使用中フィルタ・表示/非表示・ロック・単独表示（Isolate / Restore Visibility）を備え、`rules/layers.toml` のバイト単位リビジョン検査付きで即時保存します。画面表示は用紙全体 `100%` から最大 `4096x` ズームまで対応し、Jw_cad 風の左右ボタン同時操作ジェスチャおよびトラックパッド用 `Zoom Area` / `Previous View` を提供します（ズーム中も画面線幅は一定ピクセルを維持）。
+- **スナップと選択**: 端点・中点・交点・中心・象限・最近点・垂線スナップ（画面 10px 公差、`F3` 切替、`F8` 直交、`Shift` 一時解除）および `Shift` ドラッグによる窓選択（左→右）/ 交差選択（右→左）を備えます。
+- **原子交換・履歴・リカバリ**: すべての編集は `entities.ndjson` 等の BLAKE3 リビジョンを検証し、OS の原子交換（atomic exchange）で置換します。競合やクラッシュ時の曖昧状態は全候補バイト列を `build/.cad-recovery/` に保全して fail-closed で停止します。Undo / Redo 履歴は `build/.cad-history/` に最大 100 世代保存され、改行コード・末尾改行・パーミッションを含めて復元します。
+- **AI コンテキスト・印刷プレビュー・コメント**: 選択図形の AI コンテキストを `build/ai-context/` に JSON / Markdown ペアとして世代管理出力し、`build/ai-context-current.json` を原子更新します。印刷プレビューは PDF 出力と同一の検査済み PDF バイト列をファイル未生成のまま PDF.js でキャンバス描画します。コメントは `open` / `resolved` 状態管理に加え、作成時点の図形と正規化正本ハッシュへの不変バインディングを記録します。
+
+---
+
+## CLI リファレンス（`cadc` 全 35 サブコマンド・`cad-audit`）
+
+すべての `cadc` コマンドは `cargo run -p cad-cli -- <SUBCOMMAND>` で実行します。
+
+### 1. 正本検査・整形・描画・直接編集支援
+
+| サブコマンド | 用途と主なオプション |
+| --- | --- |
+| `check` | 正本（`--target cad`）または JWW v600 出力互換性（`--target jww-v600 --drawing NAME`）を厳格検査し JSON レポートを出力 |
+| `format` | 図面・ブロック・コメント NDJSON の既知浮動小数点値を小数第 3 位へ正規化（整数型フィールド・未知フィールド・改行・コメントバインディングは保持） |
+| `render` | 指定図面・レイアウト（`--drawing NAME --layout LAYOUT`）を正規 SVG へ描画 |
+| `source-schema` | Rust 正本モデル型からエディタ/検証用 JSON Schema 一式を `--out DIR` に生成 |
+| `source-coordinates` | 保存座標範囲・インポート縮尺根拠・用紙縮尺を読み取り専用で JSON 報告 |
+| `draft-source` | 反復配置・壁面展開などの要求 JSON から永続 ID 付きの検査済み NDJSON 候補を生成（正本は直接書き換えない） |
+| `generate` | 作図補助・文字一括編集（`--text-replace` / `--text-style` / `--text-edit`）・2.5D 解析（`--analysis-out`）のリビジョン拘束付き編集要求 JSON を生成 |
+| `edit` | 編集要求 JSON のプレビュー出力、または `--apply` による CAS リビジョン検査付き原子適用 |
+| `sheet-viewports` | 1 シート上の混在縮尺ビューポート設定のプレビュー（`--preview-svg`）および `--apply --expected-plan HASH` による適用 |
+| `measure` | 図面または指定エンティティの長さ・面積（`--area-mode sum\|union`、`--curve-tolerance-mm`）を `json` / `csv` で計測 |
+| `analyze-massing` | CAD プロジェクトを変更せず単独 JSON 条件ファイルから 2.5D 投影・日影・天空率を計算 |
+
+### 2. 出図セット・PDF・境界形式（JWW / JWS / DXF）
+
+| サブコマンド | 用途と主なオプション |
+| --- | --- |
+| `export-pdf` | 指定図面・レイアウトを PDF 出力（既存ファイル上書きは `--force` 必須） |
+| `export-set` | 複数図面または `--page DRAWING@LAYOUT` 順の連番 SVG、複数ページ結合 `set.pdf`、任意の `--jww`（`--strict`）、`--preview-png`（`--preview-dpi 36..300` と `index.html` ギャラリー）、および `manifest.json` を新規ディレクトリへ一括出力 |
+| `verify-export-set` | `export-set` 出力ディレクトリの完了マニフェストと全ファイルの BLAKE3 ハッシュを検証 |
+| `inspect-jww` | インポートせずに `.jww` ファイルのバージョン・レコード構成・互換性を JSON 検査 |
+| `import-jww` | `.jww` を新規 Schema `0.3` プロジェクトへ取り込み（既定はブロック定義保持、`--flatten` で展開） |
+| `export-jww` | 指定図面を JWW v600 へ出力（来歴自動判定、`--strict` で近似拒否、`--preserve` で来歴必須、`--report` で互換レポート保存） |
+| `extract-original-jww` | `interop/jww/` に保全されたインポート元 JWW をハッシュ検証の上でバイト完全抽出 |
+| `import-jws` | 検証済み JWS（351 / 420 / 600）を明示 `--coordinate-scale` 付きで新規プロジェクトへ変換し互換レポートを保存 |
+| `copy-jws` | JWS 部品を明示 `--coordinate-scale` 付きでポータブル部品 `.cadpart.json` へ変換し互換レポートを保存 |
+| `import-dxf` | 平面 ASCII DXF（無単位時は `--unit-mm` 指定）を新規検査済みプロジェクトへ変換し互換レポートを保存 |
+| `export-dxf` | 指定図面をモデル空間 R2013 DXF へ出力し互換レポートを保存（`--strict` で近似・レイアウト欠落を拒否） |
+
+### 3. 部品クリップボード・Git ネイティブ連携・レビューバンドル
+
+| サブコマンド | 用途と主なオプション |
+| --- | --- |
+| `copy-entities` | 選択図形と依存定義・参照寸法ポリシー（`--dimensions include-references\|detach-external\|reject-external`）を指定基点で `.cadpart.json` に保存 |
+| `paste-entities` | `.cadpart.json` を貼付点 `--at`・回転 `--rotation-deg`・均等倍率 `--scale` でプレビューし、`--apply --expected-plan HASH` で ID 再採番・定義衝突改名付き貼付 |
+| `list-parts` | 部品フォルダ内の `.cadpart.json` / `.jws` を読み取り専用・ページング付きで検査しサムネイル SVG 情報を一覧出力 |
+| `diff` | 2 つのプロジェクトディレクトリ間を永続エンティティ ID と設定差分で比較（`--format json\|svg`） |
+| `git-diff` | チェックアウト不要で任意の Git リビジョン（コミット / `index` / `worktree`）間を意味差分比較 |
+| `git-stage` | 指定エンティティと依存定義だけを選択した検査済み Git index 候補をプレビューし、plan hash 照合でステージ適用 |
+| `git-commit` | ステージ済み index 全体とパッチを検査・プレビューし、`--apply --expected-plan HASH --without-hooks` で署名/フックなしコミットを作成 |
+| `git-merge-plan` | 3-way エンティティマージ候補と競合レポートを新規ディレクトリへ出力（元プロジェクトは不変） |
+| `git-merge-apply` | クリーンなフィールド単位 3-way マージを Undo 可能な作業ツリー更新としてプレビュー・適用（ブランチ merge や stage は行わない） |
+| `entity-history` | 指定エンティティ ID の変更履歴と意味依存の変化を first-parent Git 履歴に沿って追跡 |
+| `entity-blame` | 正規化エンティティフィールドごとの最終変更コミット・作成者・値を特定（履歴不完全時は `reliable=false` を明示） |
+| `review-bundle` | 2 つの Git リビジョン間の全図面・全レイアウト PDF/SVG、意味差分 SVG、設定スナップショット、コメント版評価、CAD/JWW 検査レポートを一括凍結出力 |
+| `verify-review-bundle` | `review-bundle` ディレクトリのマニフェストと成果物ハッシュ整合性を検証 |
+
+### 4. 外部対応台帳による建築検査 CLI（`cad-audit`）
+
+CAD 本体のスキーマに建築オブジェクトを持ち込まず、外部台帳（`cad-plan-audit/1`）と照合して壁・部屋・設備・開口・片開き扉の干渉や通路・据付有効寸法を静的に検査し、未適用の開口移動修正候補・設備表・建具寸法模式図を生成します。詳細は **[CADの外で行う建築検査 (`docs/plan-audit.md`)](docs/plan-audit.md)** を参照してください。
+
+```bash
+cargo run -p cad-plan-audit -- <PROJECT> --ledger <LEDGER.json> --out <NEW_REPORT_DIR> --proposals
+```
+
+---
+
+## 境界形式と出力仕様（JWW / JWS / DXF / PDF）
+
+### JWW v600 境界コーデックと来歴保全
+
+- **インポート**: 線・円・円弧・楕円・楕円弧・文字・寸法・点・多角形ソリッド・曲線ソリッド・ブロック・レイヤ/グループ・ペン色・線種・表示/印刷パレット・印刷線幅・用紙・縮尺を取り込みます。原本バイト列と BLAKE3 / SHA-256 ハッシュを `interop/jww/` に保存し、1 対 1 対応が成立する v600 ファイルでは `records.ndjson` にレコード単位の来歴を記録します（未知クラスや未対応バージョンは読み取り専用保全プロジェクトとして取り込み、原本抽出のみを許可します）。ブロック展開上限は 250,000 エンティティ / 1,000,000 ステップで、超過時は切り詰めず失敗させます。
+- **エクスポート**: 来歴は自動検出されます。関連正本が未変更なら原本 JWW をバイト完全一致で出力し、互換編集後は原ヘッダと未編集レコードを保持したまま変更図形を v600 レコードへ置換します。通常の `export-jww` は best-effort（ポリラインや線ハッチの線分展開、縦書き単文字展開、フォント代替などを互換 JSON レポートに記録）で、`--strict` 指定時はすべての近似・展開・文字置換をブロッカーとして出力を拒否します。互換性の根拠は [`examples/jww-fixtures/manifest.json`](examples/jww-fixtures/manifest.json) のハッシュ固定コーパスと再インポート意味比較に基づきます。
+
+### JWS 部品取り込みと平面 DXF 交換
+
+- **JWS**: 検証済みの 351 / 420 / 600 形式に対応し、`--coordinate-scale`（例: 1/100 紙面座標なら `100`）を明示してプロジェクトまたは `.cadpart.json` に変換します。未知クラス・末尾余剰バイト・再帰ブロック・欠落図形は出力をブロックし、レポートを保持します（詳細は [JWS取り込みの検証範囲](docs/jws-compatibility.md)）。
+- **DXF**: 平面 ASCII DXF の取り込みと R2013 モデル空間 mm 出力に対応します。非平面（3D）・ペーパー空間・未知レコード・フィット文字は黙って落とさずブロックし、上/中/下揃え文字のベースライン変換近似などはすべて必須の JSON レポートへ記録します。
+
+### PDF 直接レンダリング
+
+アクティブ（または指定）レイアウトの用紙・向き・縮尺・原点・余白・印刷領域に従い、表示かつ印刷可能（`visible && printable`）なレイヤのみを原子出力します。円・円弧・楕円は 3 次ベジェ曲線で滑らかに出力し、SVG と同一の `cad-model` スタイル解決（印刷色 `print_rgb`・物理線幅・破線・塗り・文字寸法スタイル）を共有します。日本語テキストは OFL ライセンスの **M+ 1p** TrueType フォントを決定的にサブセット化し、`ToUnicode` CMap 付き CIDFontType2 として埋め込むため、閲覧環境のインストールフォントに依存せず表示・テキスト抽出が可能です。
+
+---
+
+## Git ネイティブ連携・部品クリップボード・レビューバンドル
+
+- **チェックアウト不要の Git 比較・選択ステージ・コミット・3-way マージ**: コミット・index・作業ツリーを直接凍結して比較します。`git-stage` は選択図形と依存定義を含む index 候補全体を CAD 検査してからロック付きで更新します。`git-commit` は prepared reference transaction を用いてブランチロック保持下で確認済みツリーをコミットします（フック・署名は実行せず push も行いません）。`git-merge-apply` は共通 base・作業中・incoming コミットのフィールド単位マージを検査し、一括 Undo/Redo 可能な作業ツリー変更として適用します。
+- **ポータブル部品クリップボード (`cad-clipboard/1`)**: 選択図形を別図面・別プロジェクトへコピー＆ペーストでき、新 ID 採番・共有ブロックの独立取り込み・同名で内容が異なるレイヤ/ペン/スタイルの自動改名を行います（上限 64 MiB、図形 10 万件、ブロック 1 万件）。90 度単位回転時の水平/垂直参照寸法の測定軸交換に対応し、任意角回転による意図しない寸法変化はブロックします。
+- **CI レビューバンドル**: GitHub Actions の手動ワークフロー（**CAD source review**）または `bash scripts/cad-review-ci.sh`（環境変数 `CAD_REVIEW_PROJECT`, `CAD_REVIEW_BASE`, `CAD_REVIEW_HEAD`, `CAD_REVIEW_OUT`）により、検査失敗時もレポートを保持する完全なレビュー成果物一式を生成できます。
+
+---
+
+## 検証ゲートとプロパティベース不変条件テスト
+
+初回チェックアウト時は `scripts/ci-bootstrap.sh` を 1 回実行してフロントエンド依存と Chromium を導入します。日常の再現可能なローカル CI ゲートは以下です（パッケージ追加や追跡フィクスチャの書き換えを行わず、実行前後で追跡/未追跡ファイル一覧が不変であることも検証します）。
 
 ```bash
 scripts/ci-local.sh
 ```
 
-It runs the same core gates as CI without installing packages or rewriting
-fixtures. The enforced checks include:
+個別の検証コマンド:
 
 ```bash
 cargo fmt --all -- --check
@@ -162,477 +263,135 @@ pnpm --dir apps/viewer build
 pnpm --dir apps/viewer test:unit
 pnpm --dir apps/viewer test:e2e
 pnpm --dir apps/viewer desktop:smoke
-pnpm --dir apps/viewer desktop:e2e # macOS only in the local script
+pnpm --dir apps/viewer desktop:e2e   # macOS 実ファイル埋め込み WebDriver ゲート
 git diff --check
 ```
 
-CI runs `macos-desktop-e2e` on `macos-15` and uploads WDIO logs and the
-temporary PDF only on failure. `scripts/ci-local.sh` also verifies that the
-tracked/untracked file list is unchanged across the run.
+### プロパティベーステスト（`proptest`）による不変条件検証
 
-`cadc format` normalizes numeric values in drawing and comment NDJSON to three
-decimal places while preserving unknown fields, line endings, trailing newline,
-and file permissions. Recorded comment bindings retain their original numeric values
-and hashes. TOML files are validated but not rewritten.
+単体テスト・`insta` インラインスナップショット・E2E テストに加え、`proptest` によるランダム入力で以下の数学的・システム的不変条件を継続検証しています。
 
-## MVP Flow
+- **幾何交差・自己交差オラクル同値性 (`cad-check`)**: スタック高速経路と R-tree 空間索引経路の一致、ユークリッド距離オラクルとの一致、対称性・剛体変換（平行移動・90° 回転・座標軸反転）不変性、折り返しスパイク閉路や 4 点リボン型（自己交差）ソリッドの確実な拒否。
+- **境界変換の代数的性質 (`cad-import-jww`, `cad-exchange`)**: 凸四角形ソリッド全 24 頂点順列の正規化面積不変性、DXF 垂直文字位置合わせの回転・鏡映に対するベースライン変換可換性。
+- **外接矩形の厳密性・トランザクション編集・出力全域性 (`cad-cli`)**: 回転楕円弧・扇形/環状 `CurveSolid`・寸法のタイト BBox 包含性と始終点反転対称性、`cadc format` のべき等性と整数型フィールド/ブロック/コメントバインディング保全、CAS リビジョン競合時の fail-closed と Undo/Redo バイト完全復元、`cad-check` 合格プロジェクトに対する SVG / PDF レンダラの全域性（パニック・エラーなし）、意味差分の反射律・対称律、クリップボード 90° 回転時の寸法軸交換。
 
-1. Edit `examples/house-small/drawings/plan_1f/entities.ndjson`.
-2. Run `cargo run -p cad-cli -- format examples/house-small`.
-3. Run `cargo run -p cad-cli -- check examples/house-small --target cad --format json --out examples/house-small/build/check.json`.
-4. Run `cargo run -p cad-cli -- render examples/house-small --format svg --out examples/house-small/build/plan_1f.svg`.
-5. Run `cargo run -p cad-cli -- diff examples/house-small examples/house-small-modified --format json --out examples/house-small/build/diff.json`.
-6. Run `cargo run -p cad-cli -- diff examples/house-small examples/house-small-modified --format svg --out examples/house-small/build/plan_1f.diff.svg`.
-7. Run `pnpm --dir apps/viewer dev` and open `http://127.0.0.1:5173/`.
+---
 
-## Desktop App
+## チェッカー診断コード一覧（全 87 コード）
 
-The desktop app is macOS-first and uses Tauri `invoke` commands instead of an
-HTTP API. It calls the Rust CAD crates directly and computes diff as
-`HEAD vs working tree` for the opened project.
+`cad-check` が発行する全診断コードの一覧です。`--target cad` のエラーは常に完了阻害要因（ブロッカー）であり、`--target jww-v600` の警告は JWW 出力時の図形展開・スタイル近似・文字置換を明示します。
 
-```bash
-pnpm --dir apps/viewer desktop:dev
-pnpm --dir apps/viewer desktop:build
-```
+### 形式・スキーマ・セキュリティ（`format.*`, `security.*`, `project.*`）
 
-In the app, choose `Open Project` and select a CAD project directory such as
-`examples/house-small`. If the project is outside Git, has no commit, or the
-project files do not exist in `HEAD`, check/render still runs and diff is shown
-as unavailable.
+- `format.missing_file` — 必須の正本ファイルまたはディレクトリが欠落・読込不能
+- `format.invalid_toml` — TOML 設定ファイルの構文または型エラー（未知フィールドを含む）
+- `format.invalid_ndjson` — NDJSON 行の JSON 構文またはエンティティスキーマ不一致
+- `format.empty_ndjson_line` — NDJSON 内の空行・空白のみの行
+- `format.unsupported_schema` — `schema_version` が `"0.3"` 以外
+- `format.invalid_entity_id` — `ent_<26文字ULID>` 形式でない不正なエンティティ ID
+- `format.invalid_jww_preservation` — `interop/jww/` の来歴マニフェストまたは原本/レコードハッシュ不整合
+- `security.unsafe_source_path` — 正本ルート配下のシンボリックリンクまたは不正パス
+- `project.missing_drawing` — プロジェクトに図面が 1 つも存在しない
 
-`New Project` creates a validated canonical project without overwriting an
-existing folder. The template supports A3/A4, portrait/landscape, and scales
-1:20, 1:50, 1:100, and 1:200; the default is A3 landscape at 1:100. The drawing
-selector can add a blank drawing or duplicate a drawing with new entity IDs.
-The local unsigned arm64 application is produced under
-`target/release/bundle/macos/` by `desktop:build`.
+### 参照整合性（`reference.*`）
 
-Desktop review watches the opened project's CAD source files continuously.
-Changes to project, rule, drawing, and comment TOML/NDJSON files are debounced
-for 250ms and automatically re-run check/render/diff. The toolbar reports
-`Live: watching`, `refreshing`, or `error`. A transient invalid file keeps the
-last successful SVG visible and retries on the next source change. Zoom,
-previous view, and a still-existing entity selection are preserved across
-same-project refreshes. `Re-run Review` remains available as a manual retry.
-Generated `build/` and Git files are excluded from watching.
-Semantic diff JSON uses schema `0.3`; besides entity changes it reports typed
-project, layout, layer, pen, style, and drawing configuration changes. When Git
-diff is unavailable the diff pane remains explicitly unavailable instead of
-showing the current drawing review as a substitute.
+- `reference.duplicate_id` — 図面・ブロック横断でのエンティティ ID 重複
+- `reference.undefined_active_layer` — `active_layer` が未定義レイヤを参照
+- `reference.undefined_layer` — エンティティが未定義レイヤを参照
+- `reference.undefined_layer_group` — レイヤが未定義レイヤグループを参照
+- `reference.undefined_color` — レイヤが未定義カラーを参照
+- `reference.undefined_line_type` — レイヤが未定義線種を参照
+- `reference.undefined_pen` — エンティティが未定義ペンを参照
+- `reference.undefined_pen_color` — ペン定義が未定義カラーを参照
+- `reference.undefined_pen_line_type` — ペン定義が未定義線種を参照
+- `reference.undefined_text_style` — 文字エンティティが未定義文字スタイルを参照
+- `reference.undefined_dimension_style` — 寸法エンティティが未定義寸法スタイルを参照
+- `reference.undefined_dimension_text_style` — 寸法スタイルが未定義文字スタイルを参照
+- `reference.undefined_fill` — ソリッド/曲線ソリッドが未定義の塗りカラーを参照
+- `reference.undefined_block` — `block_ref` が未定義ブロックを参照
+- `reference.block_cycle` — ブロック定義の循環参照（またはネスト深さ上限超過）
 
-Use `Import JWW` to choose a `.jww` file and a destination parent folder. The
-app creates a new `<jww_stem>_imported` project directory, opens it, and shows
-the generated review. Existing output directories are not overwritten.
+### レイヤ・ペン・スタイル・レイアウト・文字・寸法・ハッチ（`layer.*`, `pen.*`, `style.*`, `layout.*`, `text.*`, `dimension.*`, `hatch.*`）
 
-The left pane exposes a Jw_cad-style layer workspace. Layer groups can be
-expanded, searched, filtered to used layers, hidden, locked, or isolated.
-Visibility changes apply immediately and are persisted to `rules/layers.toml`.
-Layer updates carry a revision of the exact TOML bytes, preserve file mode, and
-fail with a reloadable conflict if another editor changed the file first.
-`Restore Visibility` restores the previous isolate state. The experimental JWW
-export command in the toolbar exports a selected drawing after reporting any
-strict blockers or lossy substitutions.
+- `layer.invalid_line_width` — レイヤ線幅が非有限または 0 以下
+- `layer.non_print_annotation` — 文字または寸法が非印刷レイヤ（`printable = false`）に配置されている
+- `layer_group.invalid_scale_denominator` — レイヤグループの縮尺分母が非有限または 0 以下
+- `pen.invalid_line_width` — ペンの線幅が非有限または 0 以下
+- `style.invalid_rgb` — `rgb` が `#RRGGBB` 16 進形式でない
+- `style.invalid_print_rgb` — `print_rgb` が `#RRGGBB` 16 進形式でない
+- `style.invalid_print_width` — `print_width` が非有限または 0 以下
+- `style.invalid_dash` — 線種の `dash` 配列に非有限または 0 以下の値が含まれる
+- `style.invalid_text_style` — 文字スタイルのフォント名空欄、または高さ・幅・字間が不正
+- `style.invalid_dimension_style` — 寸法スタイルの矢印サイズ・補助線間隔・単位が不正
+- `layout.missing` — 図面にレイアウトが 1 つも定義されていない
+- `layout.undefined_active` — `active_layout` が未定義レイアウト名を参照
+- `layout.invalid_paper` — 用紙サイズが `A0`〜`A4` 以外
+- `layout.invalid_scale` — 縮尺文字列が正の有限比（`1/100` または `1:100`）でない
+- `layout.invalid_range` — 原点・余白・`plot_area` が非有限または順序不正
+- `layout.margins_exhaust_paper` — 余白の合計が用紙幅または高さを使い切っている
+- `layout.invalid_viewports` — シートビューポートの名前・参照図面・縮尺・用紙内矩形・レイヤ指定が不正
+- `text.invalid_upright_control` — 縦書き文字（`vertical_upright`）に LF 以外の制御文字が含まれる
+- `text.invalid_upright_extent` — 縦書き文字の配置範囲が非有限座標になる
+- `dimension.invalid_reference` — 参照寸法の参照先欠落、スコープ不一致、特徴点不正、または評価値ゼロ/非有限
+- `hatch.invalid` — ハッチの `pattern`・`fill`・ループ点数・ピッチ・20,000 本展開上限違反
 
-Desktop editing is scoped to the selected drawing. The toolbar creates line,
-polyline, circle, arc, text, dimension, and point entities. The detail panel
-edits typed entity properties and supports numeric move/copy/delete operations;
-Move and Copy also support pointer placement. Endpoint, midpoint, nearby line
-intersection, center, quadrant, nearest, and perpendicular snaps use a 10px
-screen tolerance. F3 toggles snap, F8 toggles orthogonal input, and Shift
-temporarily disables snap. The lower command bar accepts command names plus
-`x,y`, `@dx,dy`, and `@distance<angle`. Shift-drag selects by window (left to
-right) or crossing (right to left). Hidden layers do not snap, while locked
-layers remain available as snap references but cannot be edited.
+### 幾何妥当性（`geometry.*`）
 
-Each edit includes a BLAKE3 revision of the exact `entities.ndjson` bytes.
-Application-internal file-backed writers are serialized and use an atomic
-exchange. The bytes displaced at the exchange point are revision-checked, so a
-stale operation never silently overwrites an external update. Ambiguous races
-and crash states retain every observed candidate under `build/.cad-recovery/`
-and fail closed. Edited lines preserve unrelated raw NDJSON lines. The desktop
-app keeps entity, comment, and layer undo/redo manifest snapshots under
-`build/.cad-history/`; these are generated files and are independent of Git
-history. A single history entry can restore all affected files, including their
-newline policy, permissions, and file-existence state.
+- `geometry.invalid_bbox` — エンティティから有限の外接矩形（BBox）を計算できない
+- `geometry.non_finite` — 回転角・オフセット・ループ座標などに `NaN` / `Infinity` が含まれる
+- `geometry.zero_length` — 線分長が `0.001mm` 以下、ポリライン点数不足、または長さゼロ線分を含む
+- `geometry.tiny_gap` — ポリラインに `1mm` 未満の微小線分が含まれる
+- `geometry.open_closed_polyline` — `closed = true` のポリラインの終点が始点（`0.001mm` 以内）に戻っていない
+- `geometry.self_intersection` — ポリラインの非隣接線分交差、または隣接線分の 180° 折り返し重なり
+- `geometry.invalid_arc` — 円弧の半径が `0.001mm` 以下、または角度スパンが `(0°, 360°]` 外
+- `geometry.invalid_circle` — 円の半径が `0.001mm` 以下
+- `geometry.invalid_ellipse` — 楕円半径が `0.001mm` 以下、または角度スパンが `(0°, 360°]` 外
+- `geometry.invalid_point` — 点の `scale` が非有限または 0 以下
+- `geometry.invalid_solid` — ソリッドの頂点数が 3〜4 点の範囲外
+- `geometry.degenerate_solid` — ソリッドの面積縮退、または 4 点の自己交差（リボン形状）
+- `geometry.invalid_curve_solid` — 曲線ソリッドの半径・扁平率・角度スパン・内径パラメータ `solid_param` が不正
+- `geometry.zero_dimension` — 固定寸法の測定 2 点が一致（`0.001mm` 以下）
+- `geometry.invalid_block_scale` — ブロック参照の `scale` が非有限または 0 以下
+- `geometry.invalid_hatch_scale` — ハッチの `scale`（ピッチ）が `0.001mm` 以下または非有限
+- `geometry.empty_hatch` — ハッチに境界ループが存在しない
+- `geometry.invalid_hatch_loop` — ハッチ境界ループの頂点数が 3 点未満
+- `geometry.degenerate_hatch` — ハッチ境界ループの囲む面積がゼロ（縮退）
+- `geometry.hatch_self_intersection` — ハッチ境界ループが自己交差している
 
-Generated AI context is published as a matched JSON/Markdown generation under
-`build/ai-context/`. `build/ai-context-current.json` atomically points to the
-current pair, so readers never combine files from different selections. Identical
-content reuses its existing generation; `generated_at` records when that generation
-was first created. Earlier generations are retained, including generations created
-before content reuse was introduced. Incomplete or mismatched generations are
-rejected without replacing the current manifest.
+### JWW v600 ターゲット互換性診断（`jww.*`）
 
-Print Preview renders the same checked PDF bytes as export, including printable
-layers, print colors, clipping, margins, and embedded fonts. It creates no output
-file and refreshes when the reviewed source changes. PDF.js draws the generated
-page on canvas, including in the macOS WebKit desktop app.
+- **エラー（ブロッカー）**:
+  - `jww.drawing_required` — 複数図面プロジェクトで `--drawing` が指定されていない
+  - `jww.drawing_not_found` — 指定または来歴記録された図面が見つからない
+  - `jww.preservation_drawing_mismatch` — 来歴マニフェストの図面名と対象図面が不一致
+  - `jww.exact_only_source_changed` — 安全なレコード対応がない `exact_only` インポートに対して正本が編集された
+  - `jww.sheet_viewports_unsupported` — シートビューポートを含むレイアウトは JWW 出力非対応
+  - `jww.layer_group_limit` — レイヤグループ数が JWW v600 上限（16）を超過
+  - `jww.layer_limit` — 1 グループ内のレイヤ数が JWW v600 上限（16）を超過
+  - `jww.record_limit` — トップレベル展開後レコード数が JWW v600 上限（65,534）を超過
+  - `jww.block_record_limit` — ブロック内展開後レコード数が JWW v600 上限（65,534）を超過
+- **警告（best-effort 時はレポート記録、`--strict` 時は出力拒否）**:
+  - `jww.layout_orientation_approximated` — JWW v600 に独立した用紙向きフラグがないため近似
+  - `jww.polyline_expanded` — ポリラインを個別線分レコードへ展開
+  - `jww.hatch_loops_approximated` — 複数ループの塗りハッチを独立ソリッド多角形として出力
+  - `jww.hatch_pattern_expanded` — `parallel` / `cross` ハッチを偶奇クリップ済み線分群へ展開
+  - `jww.dimension_geometry_expanded` — 参照寸法を評価済みの線・円弧・文字レコードへ展開
+  - `jww.dimension_style_approximated` — 寸法スタイル属性を JWW v600 フィールドで近似
+  - `jww.upright_text_expanded` — 縦書き注記（`vertical_upright`）を単文字水平レコード群へ展開
+  - `jww.mirrored_text_approximated` — 鏡映文字（`mirror_y` / `text_mirror_y`）を非鏡映として出力
+  - `jww.font_substituted` — `MS Gothic` 以外のフォントを JWW v600 出力時に `MS Gothic` へ代替
+  - `jww.unencodable_text_replaced` — CP932（Shift_JIS）で表現できない文字が置換される
+  - `jww.stroke_color_approximated` — 線色を最も近い JWW 対応ペン色へ近似
+  - `jww.line_type_approximated` — 線種を JWW 実線へ近似
+  - `jww.line_width_clamped` — 線幅が JWW v600 フィールド上限を超えるためクランプ
 
-PDF can also be exported without the desktop app:
+---
 
-```bash
-cargo run -p cad-cli -- export-pdf examples/house-small \
-  --drawing plan_1f --out build/plan_1f.pdf
-```
+## 対象外（Out of Scope）
 
-The command refuses an existing output unless `--force` is supplied and uses
-the same active-layout renderer and source-revision checks as the desktop app.
-
-Desktop comments can be created for the selected entity and toggled between
-`open` and `resolved`. Comment writes use the comments file revision, preserve
-line endings and permissions, and publish atomically; stale writes are rejected
-with `revision_conflict`.
-
-New comments also retain the original entity and a normalized source hash. Creation
-checks the displayed drawing revision; later status changes keep the binding unchanged.
-Desktop shows entity changes, deletion, moves, broader canonical source changes and
-unverified metadata. The source hash covers all drawings and definitions, so unrelated
-source edits conservatively mark the context changed. Older comments remain unbound.
-The recorded Git HEAD is the commit observed at creation; the hash includes working edits.
-
-Viewer zoom is based on the full-paper viewBox: `100%` means the initial paper
-view, and deep zoom is available up to `4096x`. The mouse wheel zooms around the
-cursor, while left drag pans. Jw_cad-style left+right button gestures use
-right-down for area zoom, left-up for half-scale zoom out, right-up for content
-fit, left-down for previous view, and a click for recentering. `Zoom Area` and
-`Previous View` toolbar buttons provide the same operations for a macOS
-trackpad. Entity stroke widths remain fixed in screen pixels while zooming;
-the generated SVG retains its physical print widths.
-
-## JWW Boundary Codec
-
-JWW remains a boundary format. Imported NDJSON/TOML becomes the editable source
-of truth, while the exact input bytes and their BLAKE3/SHA-256 provenance are
-retained under `interop/jww/`. Editable v600 imports also write a hash-verified
-`records.ndjson` mapping; imports that cannot establish a one-to-one mapping
-are marked `exact_only`. Re-importing a generated JWW does not preserve
-entity IDs.
-`cad-jww-codec` owns binary header, class PID, entity-list, and block-list
-decoding and version 600 encoding; the importer only maps decoded records into
-the CAD source schema.
-
-```bash
-cargo run -p cad-cli -- import-jww examples/jww-fixtures/Test1.jww --out /tmp/test1_imported
-cargo run -p cad-cli -- inspect-jww examples/jww-fixtures/Test1.jww
-cargo run -p cad-cli -- check /tmp/test1_imported --drawing test1 --target jww-v600 --format json --out -
-cargo run -p cad-cli -- export-jww /tmp/test1_imported --drawing test1 --out /tmp/Test1.jww --report /tmp/Test1-report.json
-cargo run -p cad-cli -- extract-original-jww /tmp/test1_imported --out /tmp/Test1-original.jww
-```
-
-After import, the canonical TOML and NDJSON files are the editable source of
-truth. AI agents edit those files directly, keep stable entity IDs, and run the
-CAD and JWW-target checkers after each edit batch. `interop/`, provenance,
-history, transaction, recovery, and generated files are not editable source.
-Repository-specific agent rules are in [`AGENTS.md`](AGENTS.md).
-
-The importer currently handles JWW line, circle, arc, ellipse, elliptical arc,
-text, dimension, point, polygon solid, curve solid, block, layer, pen color,
-and line type records. Entity pen attributes are preserved independently from
-layer defaults. JWW layer groups, ordering, scale, visibility, lock state, and
-active layer are represented in `rules/layers.toml`. Empty JWW layers are kept
-when they have a name or a non-default visibility, lock, or active state. JWW curve
-angles are converted from radians to the degree fields used by the CAD source.
-JWW blocks are preserved as block definitions and references by default; use
-the CLI's explicit `--flatten` option when a flattened drawing is needed. A
-malformed block definition fails the whole import instead of emitting partial
-geometry. Expansion is bounded to 250,000 output entities and 1,000,000
-expansion steps; exceeding either limit fails the import instead of truncating
-the drawing. JWW text size is converted from `size_x`,
-`size_y`, and `spacing` into generated CAD text styles. JWW paper size and
-layout scale are reflected in `drawings/<drawing>/layouts.toml`; mixed
-layer-group scales fall back to `1/1` with a warning. JWW v600 display and
-print color tables and print-width values are retained in style definitions.
-`rgb` drives the SVG display, while optional `print_rgb` drives PDF and the JWW
-print palette. Import/export tests preserve all ten basic palette entries even
-when a color is not referenced by an entity.
-Known unsupported records and style conflicts are reported as warnings in
-`build/import-jww-report.json`. A v600 file containing an unknown class, or a
-file with an unsupported version, is imported as a read-only preservation
-project: its exact bytes can be extracted, but CAD source edits are rejected.
-Malformed files still fail import.
-Geometry that would fail the strict checker, such as sub-0.001mm lines or
-zero-span arcs, is skipped with a warning during import. Geometry and block
-records containing non-finite numeric values are also skipped before ID or
-style generation. If no valid entity remains, the import fails.
-Project files are staged beside the destination and published only after every
-file has been written successfully. Publication uses a no-replace rename, so a
-concurrent import cannot overwrite an existing destination directory.
-
-Reflected JWW block text is preserved in CAD source with `text.mirror_y`.
-Dimension text uses `dimension.text_rotation_deg` and
-`dimension.text_mirror_y`; all three fields are explicit in schema `0.3`.
-For a mapped existing JWW dimension, strict preservation accepts only a
-displayed-value change and retains the original dimension line, text geometry,
-SXF fields, auxiliary lines, and auxiliary points. Normal best-effort export
-regenerates an edited dimension when geometry, offset, style, layer/pen,
-rotation, or mirroring changes and records the approximation in its JSON
-report.
-
-Preserve export reads the original and record provenance as one hash-verified
-snapshot and rechecks the canonical source manifest immediately before atomic
-publication. It also rejects invalid projects, dangling or duplicate block
-definition numbers, and preserved block base-point changes without replacing
-an existing output.
-
-Best-effort export writes JWW version 600 with CP932 strings. It supports
-line, polyline expansion, arc, circle, ellipse, text, dimension, point,
-polygon solid, curve solid, deterministic block references, and hatch loops.
-Parallel and cross hatch families use model-space millimetres for pitch and are
-expanded to clipped JWW lines with an explicit compatibility warning. Active
-layout paper and scale are written to the JWW header. Strict mode does not create an output
-when a drawing requires an approximation. Normal mode records every expansion,
-substitution, or omission in the export report; `--strict` promotes those
-conditions to blockers. Existing files require `--force` in the CLI, and failed
-generation leaves the existing file intact. Point records and the public
-`Test1.jww` fixture are covered; solid compatibility still requires a licensed
-public fixture containing polygon, circle, ellipse, arc, and ring solids.
-Desktop export writes the JSON compatibility report beside the selected JWW as
-`<name>.jww.report.json`; disabling `Allow lossy export` also blocks all
-approximations.
-Paired exports reject aliased destinations and non-regular target files. On a
-publication failure they restore the previous files; if recovery itself fails,
-the error lists retained backup paths for manual recovery. This does not provide
-two-file atomicity across power loss.
-
-Breaking change for canonical v0.3 hatch data: `pattern` must be `solid`,
-`parallel`, or `cross`, and `fill` must name a color in `rules/styles.toml`.
-Existing arbitrary pattern names and omitted/null fills are rejected; there is
-no automatic migration or fallback. Correct the entity and field identified by
-the diagnostic before checking, rendering, or exporting again. Each patterned
-hatch family is limited to 20,000 candidate lines; excessive density blocks
-rendering and export, including best-effort JWW. Increase its model-space pitch
-or reduce its extent.
-
-JWW provenance is selected automatically. With no relevant source change it
-publishes the original JWW byte-for-byte. For an edited compatible project it
-retains the original v600 header and untouched records, while edited entities
-may replace one original record with multiple generated records. If header,
-layout, or palette changes cannot be merged, normal mode generates a complete
-v600 file and records `preservation_fallback_generated`; `--strict` blocks the
-fallback. This is measured file-format compatibility, not a claim of complete
-Jw_cad compatibility.
-
-JWW block definitions and references are retained in schema `0.3`, and export
-uses the retained block list. Unsupported block constructs remain a strict
-export blocker rather than a lossy
-reconstruction. Lossless block round-trip is outside the current source schema.
-File-format compatibility is gated by the hashed corpus in
-[`examples/jww-fixtures/manifest.json`](examples/jww-fixtures/manifest.json),
-byte-exact unchanged export, record inventory, and semantic re-import checks.
-External application checks may be recorded as optional evidence, but Windows
-or Jw_cad execution is not a release requirement.
-
-PDF export uses the active layout's paper, orientation, scale, origin, margins,
-and plot area and publishes the result atomically. Only visible, printable
-layers are rendered; block references are transformed, solid hatches are
-filled, and parallel/cross hatches are clipped to their even-odd loops. PDF
-circles, arcs, and ellipses use cubic Bézier path segments instead of visible
-polyline faceting. PDF stroke color, physical line width, dash pattern, fill color,
-text size/width/spacing/alignment, dimension geometry, and curve solids use the
-same canonical style data as SVG. Japanese text uses an OFL-licensed M+ 1p
-TrueType subset embedded as a CID font with a ToUnicode map. PDF appearance and
-text extraction therefore do not depend on fonts installed on the viewer.
-
-## Fixtures And Snapshots
-
-- Source fixtures live under `examples/house-small` and `examples/house-small-modified`.
-- Generated review artifacts live under `examples/house-small/build` and are ignored.
-- Desktop bundles live under `target/release/bundle` and are ignored.
-- Inline Rust snapshots live in the crate tests through `insta::assert_snapshot!`.
-- Browser review coverage lives in `apps/viewer/tests/e2e/viewer.spec.ts`.
-
-## Check Error Codes
-
-- `format.missing_file`
-- `format.invalid_toml`
-- `format.invalid_ndjson`
-- `format.empty_ndjson_line`
-- `format.unsupported_schema`
-- `format.invalid_entity_id`
-- `reference.undefined_layer`
-- `reference.undefined_text_style`
-- `reference.undefined_dimension_style`
-- `reference.undefined_block`
-- `reference.duplicate_id`
-- `reference.undefined_color`
-- `reference.undefined_line_type`
-- `layer.invalid_line_width`
-- `layer.non_print_annotation`
-- `geometry.invalid_bbox`
-- `geometry.zero_length`
-- `geometry.invalid_arc`
-- `geometry.invalid_circle`
-- `geometry.tiny_gap`
-- `geometry.open_closed_polyline`
-- `geometry.self_intersection`
-
-## Drawing tools, Git review, and exchange
-
-Desktop provides doors, windows, double lines, centerlines, ellipses, Bezier approximation,
-external-point circle tangents, division points, and measurements. Generated geometry uses
-an explicit preview and an undoable Batch edit. Measurements report unsupported entities
-and exclude them from totals. Nested block instances include their transforms. Choose additive
-area totals or a per-drawing union that excludes overlaps; curved unions report their
-polygon approximation tolerance and area error estimate. Length totals remain additive.
-
-CLI examples (prefix each command with `cargo run -p cad-cli --`):
-
-```text
-entity-history PROJECT --entity ID --revision HEAD --limit 50 --out build/entity-history.json
-entity-blame PROJECT --entity ID --revision HEAD --limit 50 --out build/entity-blame.json
-review-bundle PROJECT --base HEAD --head worktree --out NEW_DIRECTORY
-verify-review-bundle NEW_DIRECTORY
-git-diff PROJECT --base HEAD --head index --format json --out build/staged.diff.json
-git-stage PROJECT --drawing NAME --entity ID --out build/stage-plan.json
-git-stage PROJECT --drawing NAME --entity ID --apply --expected-plan HASH --out build/stage-result.json
-git-commit PROJECT --message-file MESSAGE.txt --out build/commit-plan.json
-git-commit PROJECT --message-file MESSAGE.txt --apply --expected-plan HASH --without-hooks --out build/commit-result.json
-git-merge-plan PROJECT --base BASE --ours worktree --theirs REF --out NEW_PROJECT
-git-merge-apply PROJECT --drawing NAME --base BASE --theirs REF --out build/merge-apply-plan.json
-git-merge-apply PROJECT --drawing NAME --base BASE --theirs REF --apply --expected-plan HASH --out build/merge-apply-result.json
-copy-entities PROJECT --drawing NAME --entity ID --base-point 0,0 --out PART.cadpart.json
-paste-entities PROJECT --drawing NAME --part PART.cadpart.json --at 10000,20000 --out build/paste-plan.json
-paste-entities PROJECT --drawing NAME --part PART.cadpart.json --at 10000,20000 --apply --expected-plan HASH --out build/paste-result.json
-export-set PROJECT --page DRAWING@LAYOUT --out NEW_DIRECTORY
-verify-export-set NEW_DIRECTORY
-measure PROJECT --drawing NAME --format csv --out build/measure.csv
-measure PROJECT --drawing NAME --area-mode union --curve-tolerance-mm 0.1 --out build/union.json
-generate PROJECT --drawing NAME --request build/input.json --out build/edit.json
-edit PROJECT --request build/edit.json --out build/preview.json
-edit PROJECT --request build/edit.json --apply --out build/applied.json
-export-dxf PROJECT --drawing NAME --out OUTPUT.dxf --report REPORT.json
-import-dxf INPUT.dxf --out NEW_PROJECT --report IMPORT_REPORT.json
-import-jws INPUT.jws --coordinate-scale 100 --out NEW_PROJECT --report IMPORT_REPORT.json
-copy-jws INPUT.jws --coordinate-scale 100 --out PART.cadpart.json --report JWS_REPORT.json
-list-parts PART_FOLDER --offset 0 --limit 12 --coordinate-scale 100 --out LIBRARY_REPORT.json
-```
-
-`git-merge-apply` とDesktopのMerge CAD source changesは、共通base・作業中・incoming commitを固定し、全変更ファイル・項目競合・設定差分・CAD検査を提示する。確認したplan hashで既存正本へ適用し、プロジェクト単位のUndo/Redoで元のバイト列へ戻せる。Git branchのmergeやstage・commitは行わない。正本・index・HEAD/branch・来歴の変更、実行中のGit操作、競合・検査エラー、comments/interop変更、ファイル追加・削除は適用を阻止する。別の図面や共有設定も変更対象になり得るので、全ファイルを確認する。候補資料の出力には従来の `git-merge-plan` を使える。
-
-DesktopのCAD clipboard and partsで選択図形をコピーし、別図面・別プロジェクトを開いて貼付できる。コピー基点と貼付点はモデルmm。参照寸法は参照先を一緒にコピーするか、選択外の参照を固定座標へ解除するか、拒否するかを選ぶ。貼付は新IDを割り当て、共有・入れ子blockを別の定義として取り込み、異なる同名layer/pen/style/color/groupを改名する。同じ設定は再利用し、既存の定義と原文の図形行を保持する。可視性・ロックも保持するため、警告と定義対応表を確認する。全正本のCAS・CAD検査・プレビューを経て一括Undo/Redoへ入る。
-
-`copy-entities` の `--entity` は繰り返せる。`--dimensions include-references|detach-external|reject-external` は既定でinclude。保存形式は `cad-clipboard/1` のJSONで、JWW/JWK/JWSのバイナリ形式ではない。comments・JWW来歴・用紙変更は貼付しない。新規部品ファイルは既存ファイルへ上書きせず、Desktopで保存・読込できる。上限64 MiB、図面図形とblock内図形はそれぞれ10万件、block定義は1万件。貼付は `--rotation-deg` と `--scale`（正の均等倍率）を指定でき、基点を貼付点へ移して拡大・回転する。shared blockの内部座標と紙上単位の共有styleは保持する。水平/垂直の参照寸法は90度単位に限り、90度回転で測定軸を交換する。その他の回転は阻止し、長さを黙って変えない。Part folder paletteで部品フォルダーの一覧・サムネイル・ページ切替から選択できる。`.cadpart.json` と `.jws` を対象とし、JWS係数を明示する。選択時に一覧のfile hashを再検査し、変更があれば再読込する。読み取り専用・非再帰で、一ページ最大24件（Desktopは12件）。展開・SVGサイズの上限に達した部品はサムネイルを省略し、検査済み部品の選択は可能。未対応JWSも理由と全報告を表示する。非均等倍率とJWKは残る。
-
-Git comparisons freeze commit, index, or worktree sources without a checkout. Selective
-staging validates the complete CAD index candidate and dependencies, preserves unrelated
-staged content, and requires the reviewed plan hash before replacing the locked index. Merge plans
-create checked candidates and retain conflicts; they do not replace the original project.
-Export sets contain ordered SVGs, a multi-page PDF, source identity, and output hashes.
-
-Field attribution reports the last first-parent commit, author and value for normalized
-entity fields, grouping coordinate arrays. Drawing moves preserve the earlier field origins;
-unchanged-entity display dependencies are listed separately. Unresolved origins, decode gaps
-and scan limits remain visible, and `reliable=false` marks incomplete history. Desktop reads
-committed HEAD fields through **Load field origins** and can compare a field's parent/commit.
-This does not include working edits, block-internal entity IDs, or all merge-parent ancestry.
-
-Desktop **Commit staged changes** previews the complete repository index, including
-unrelated staged files, the configured author/committer and the staged patch. It checks
-the selected CAD project, then requires accepting an unsigned commit without Git hooks.
-CLI uses the same plan hash and explicit `--without-hooks` policy. Working files and
-index bytes are preserved. Index changes, branch switches and active Git operations
-block publication; detached HEAD and incomplete/oversized patch previews are unsupported.
-Initial commits are supported. Other CAD projects and non-CAD staged content require
-separate review. Git hooks/signing and merge/rebase commits use the normal Git workflow.
-Preview may create unreferenced tree objects, and a failed publication can retain a
-commit object whose OID is reported for inspection. No push is performed.
-Reference publication uses a prepared [Git reference transaction](https://git-scm.com/docs/git-update-ref)
-to verify the checked-out branch while its reference locks are held.
-
-Review bundles include every drawing and named layout from both pinned inputs, both PDFs,
-per-layout SVGs, per-drawing semantic diff SVGs, configuration snapshots, unchanged raw
-comment files, CAD checks, and JWW target-check warnings. They retain a blocked report
-when sources fail parsing or validation. These checks do not certify a JWW export or a
-receiving CAD application. New Desktop comments record their original entity and normalized
-canonical source identity. Each pinned input evaluates these immutable bindings, reporting
-changed, deleted, moved or unverified entities and broader source changes. Legacy comments
-remain unbound. Full comment schema and anchor placement are not validated by the bundle.
-Verification checks artifact integrity; it does not authenticate
-a manifest. Both revisions must contain a CAD project, and its directory must exist in the
-current checkout; whole-project creation/deletion comparisons are not yet supported.
-
-The manual **CAD source review** GitHub Actions workflow runs this separately from software
-CI and retains artifacts even on a blocked check. For a local/other CI run, set
-`CAD_REVIEW_PROJECT`, `CAD_REVIEW_BASE`, `CAD_REVIEW_HEAD`, and an unused
-`CAD_REVIEW_OUT`, then run `bash scripts/cad-review-ci.sh`. It performs no checkout or
-Git publication. PR comments and pushes require a separate explicit action.
-
-DXF exchange currently supports planar ASCII DXF and exports R2013 model space in mm.
-Supported primitives include lines, straight polylines, circles, arcs, ellipses, text,
-points, block inserts, and SOLID triangles. Dimensions and hatches expand to primitives;
-curve fills use a reported polygon approximation. Unknown records, unsupported transforms,
-paper-space entities, and 3D geometry block import instead of silently disappearing.
-Unitless input requires `--unit-mm MM_PER_DXF_UNIT`. Import creates a new A3 landscape
-project at 1:100 with new IDs and substituted fonts. Every exchange requires a JSON report;
-Top, middle, and bottom TEXT alignment is converted to a baseline using nominal text
-height, rotation, and reflection. Font-dependent vertical metrics remain approximate
-and produce `text_vertical_alignment_approximation` warnings; fitted/aligned text
-remains blocked rather than silently reduced.
-`export-dxf --strict` blocks reported substitutions and semantic reductions, including the
-loss of canonical page layouts. Receiving-CAD visual comparison remains necessary.
-
-Desktop **Import DXF** creates and opens a checked new project, with an optional
-millimeters-per-unit override. **Export DXF** selects a drawing and strict policy.
-Both show conversion warnings and blockers and require a saved external report.
-Existing outputs, canonical source, provenance, history and Git metadata are protected.
-Import publishes the validated directory atomically after saving the report.
-The report's `status=ready` describes prepared conversion, not proof of publication;
-a later file-publication error retains the report and must be resolved before delivery.
-
-JWS import supports the validated 351, 420 and 600 archive layouts. An explicit
-`--coordinate-scale` selects model millimetres per stored coordinate unit; 100 is
-appropriate when the intended interpretation is paper coordinates at 1:100.
-The importer expands referenced blocks, checks the whole canonical candidate,
-and atomically publishes a new project. Unknown classes, unexplained trailing bytes,
-recursive blocks and dropped or invalid geometry block publication while preserving
-the JSON report. JWS lacks the complete drawing environment, so palette, layer names,
-print settings, fonts and sheet settings are substituted and reported. Original group
-scales and placement origin remain in the report. Mixed scales are not reinterpreted
-automatically. This is not a lossless JWS/JWW round trip. See
-[the JWS validation record](docs/jws-compatibility.md) for corpus coverage and limitations.
-
-`copy-jws` converts the same checked geometry into a new portable part and saves its full compatibility report first. Desktop can load JWS into the CAD clipboard with an explicit coordinate scale, display the full report, then preview and paste at the reported origin. The report remains visible across drawing/project changes. Blocked conversion preserves the existing clipboard. Input and part limits are 64 MiB; existing files and protected paths in other CAD projects are also rejected. Original JWS bytes remain external; no JWS export is provided.
-
-The [drafting skill](.agents/skills/cad-drafting/SKILL.md) documents source edits and generated
-requests; the [review skill](.agents/skills/cad-review/SKILL.md) documents revision comparison
-and exchange checks. Remaining parity work is tracked in [the implementation plan](plans/011-jwcad-parity.md).
-
-Prism-based 2.5D projection, flat-ground sun shadows and horizontal sky-view diagrams
-are available in Building tools and `generate --analysis-out NEW_REPORT.json`.
-`analyze-massing` also accepts explicit footprints, individual heights and bases without
-editing a CAD project. Reports retain calculation inputs, results, source revisions and
-the drawing generation request. Generated 2D geometry does not update automatically.
-These calculations use explicit solar angles and finite azimuth sampling, and do not
-assess statutory compliance. See [methods and limits](docs/massing-calculations.md).
-
-Independently scaled views can share one SVG/PDF sheet. Desktop **Scaled views on
-one sheet** and `sheet-viewports` preview and apply clipped source-drawing views
-without changing model geometry. Placement and size use paper millimetres; each view
-has its own model origin, scale and optional layer filter. Layout updates participate
-in Undo/Redo and checked source revisions. Git comparisons report source-view changes;
-the entity diff overlay still uses model coordinates. JWW export blocks these layouts
-because its clipping/placement mapping remains unvalidated. See
-[sheet settings and review limitations](docs/sheet-viewports.md).
-
-Annotations support explicit upright vertical columns in SVG/PDF and semantic review.
-Desktop text creation and batch edits select the writing direction; CLI uses
-`generate --text-edit` with `set_writing_mode`. IDs, text and styles remain intact,
-and reviewed edits support Undo/Redo. JWW/DXF expand the columns to positioned
-single-character records with compatibility reports; strict export blocks the expansion.
-Vertical font shaping and native JWW vertical-glyph mapping remain unvalidated.
-See [annotation placement and limits](docs/annotation-writing.md).
-
-## 建築検査をCADの外で実行する
-
-`cad-audit` は外部の対応台帳から片開き建具と開口、設備の干渉、明示した通路・据付条件を検査し、未適用の修正候補・設備表・建具寸法模式図を生成します。CAD本体への建築自動補完は追加しません。使い方と初期実装の範囲は [建築検査CLI](docs/plan-audit.md) を参照してください。
-
-
-## Out Of Scope
-
-- DWG export and complete DXF/SXF compatibility
-- QCAD integration
-- `cadc serve`
-- in-app LLM
-- cloud sync
-- lossless JWW round-trip and stable IDs across JWW re-import
+- DWG 入出力、および完全な DXF / SXF ラウンドトリップ互換性
+- BIM / 3D モデリング / パラメトリック幾何拘束 / 法規自動適合認定
+- QCAD 統合プラグイン（別リポジトリ境界）
+- `cadc serve` などの常駐 HTTP サーバ API
+- アプリ内 LLM 実行・API キー管理・クラウド同期・チーム権限管理
+- JWW 再インポートをまたいだエンティティ ID 維持、および任意編集後の無劣化 JWW ラウンドトリップ保証

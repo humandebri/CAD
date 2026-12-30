@@ -1,11 +1,14 @@
 //! Direct PDF rendering for the canonical CAD drawing model.
 
 use cad_model::{
-    Entity, LayoutConfig, ProjectSource, ResolvedStroke, SheetOrientation, TextAlign, TextStyleDef,
+    DrawingSource, Entity, LayoutConfig, ProjectEntityIndex, ProjectSource, ResolvedStroke,
+    SheetOrientation, TextAlign, TextStyleDef,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
 
 const MM_TO_PT: f64 = 72.0 / 25.4;
@@ -151,8 +154,7 @@ pub fn render_drawing_pdf(
     drawing_name: &str,
     layout_name: Option<&str>,
 ) -> PdfResult<Vec<u8>> {
-    let page = render_page(project, drawing_name, layout_name)?;
-    build_pdf(page.width, page.height, &page.commands, &page.font)
+    render_drawings_pdf(project, &[(drawing_name, layout_name)])
 }
 
 /// Render an ordered set of drawing/layout pages from one loaded source snapshot.
@@ -163,9 +165,15 @@ pub fn render_drawings_pdf(
     if selections.is_empty() {
         return Err(PdfError::NoDrawings);
     }
-    let pages = selections
-        .iter()
-        .map(|(drawing, layout)| render_page(project, drawing, *layout))
+    let mut resolved = Vec::with_capacity(selections.len());
+    for &(drawing_name, layout_name) in selections {
+        resolved.push(resolve_drawing_layout(project, drawing_name, layout_name)?);
+    }
+    ensure_project_checked(project)?;
+    let entity_index = ProjectEntityIndex::new(project);
+    let pages = resolved
+        .into_iter()
+        .map(|(drawing, layout)| render_resolved_page(project, &entity_index, drawing, layout))
         .collect::<PdfResult<Vec<_>>>()?;
     let pages = pages
         .iter()
@@ -188,11 +196,23 @@ struct RenderedPdfPage {
     font: EmbeddedPdfFont,
 }
 
+#[cfg(test)]
 fn render_page(
     project: &ProjectSource,
     drawing_name: &str,
     layout_name: Option<&str>,
 ) -> PdfResult<RenderedPdfPage> {
+    let (drawing, layout) = resolve_drawing_layout(project, drawing_name, layout_name)?;
+    ensure_project_checked(project)?;
+    let entity_index = ProjectEntityIndex::new(project);
+    render_resolved_page(project, &entity_index, drawing, layout)
+}
+
+fn resolve_drawing_layout<'a>(
+    project: &'a ProjectSource,
+    drawing_name: &str,
+    layout_name: Option<&str>,
+) -> PdfResult<(&'a DrawingSource, &'a LayoutConfig)> {
     let drawing = project
         .drawings
         .iter()
@@ -209,6 +229,10 @@ fn render_page(
         .transpose()?
         .or_else(|| drawing.layouts.active())
         .ok_or_else(|| PdfError::InvalidLayout("active layout is missing".to_owned()))?;
+    Ok((drawing, layout))
+}
+
+fn ensure_project_checked(project: &ProjectSource) -> PdfResult<()> {
     let check = cad_check::check_loaded_project(project);
     if check
         .diagnostics
@@ -225,6 +249,15 @@ fn render_page(
                 .join("; "),
         ));
     }
+    Ok(())
+}
+
+fn render_resolved_page(
+    project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
+    drawing: &DrawingSource,
+    layout: &LayoutConfig,
+) -> PdfResult<RenderedPdfPage> {
     let (paper_width, paper_height) = paper_size_mm(&layout.paper)?;
     let (paper_width, paper_height) = match layout.orientation {
         SheetOrientation::Portrait => (paper_width, paper_height),
@@ -237,7 +270,13 @@ fn render_page(
     if layout.viewports.is_empty() {
         for record in &drawing.entities {
             if is_printable_entity(project, &record.entity) {
-                content.entity(project, &record.entity, 0, Transform::identity())?;
+                content.entity(
+                    project,
+                    entity_index,
+                    &record.entity,
+                    0,
+                    Transform::identity(),
+                )?;
             }
         }
     } else {
@@ -253,11 +292,11 @@ fn render_page(
             content.model_origin = view.origin;
             content.paper_offset = view.at_mm;
             content.commands.push(format!(
-                "q {} {} {} {} re W n",
-                fmt(view.at_mm[0] * MM_TO_PT),
-                fmt(view.at_mm[1] * MM_TO_PT),
-                fmt(view.size_mm[0] * MM_TO_PT),
-                fmt(view.size_mm[1] * MM_TO_PT)
+                "q {:.4} {:.4} {:.4} {:.4} re W n",
+                view.at_mm[0] * MM_TO_PT,
+                view.at_mm[1] * MM_TO_PT,
+                view.size_mm[0] * MM_TO_PT,
+                view.size_mm[1] * MM_TO_PT
             ));
             for record in &source.entities {
                 if is_printable_entity(project, &record.entity)
@@ -267,7 +306,13 @@ fn render_page(
                             .iter()
                             .any(|layer| layer == record.entity.layer()))
                 {
-                    content.entity(project, &record.entity, 0, Transform::identity())?;
+                    content.entity(
+                        project,
+                        entity_index,
+                        &record.entity,
+                        0,
+                        Transform::identity(),
+                    )?;
                 }
             }
             content.commands.push("Q".into());
@@ -329,16 +374,8 @@ fn validate_layout(layout: &LayoutConfig, paper_width: f64, paper_height: f64) -
 }
 
 fn paper_size_mm(paper: &str) -> PdfResult<(f64, f64)> {
-    match paper.to_ascii_uppercase().as_str() {
-        "A0" => Ok((841.0, 1189.0)),
-        "A1" => Ok((594.0, 841.0)),
-        "A2" => Ok((420.0, 594.0)),
-        "A3" => Ok((297.0, 420.0)),
-        "A4" => Ok((210.0, 297.0)),
-        _ => Err(PdfError::InvalidLayout(format!(
-            "unsupported paper {paper:?}"
-        ))),
-    }
+    cad_model::paper_dimensions_mm(&paper.to_ascii_uppercase())
+        .ok_or_else(|| PdfError::InvalidLayout(format!("unsupported paper {paper:?}")))
 }
 
 #[derive(Clone, Copy)]
@@ -432,11 +469,7 @@ impl PdfContent {
                 let height =
                     paper_height * MM_TO_PT - (layout.margins[1] + layout.margins[3]) * MM_TO_PT;
                 commands.push(format!(
-                    "q {} {} {} {} re W n",
-                    fmt(left),
-                    fmt(bottom),
-                    fmt(width),
-                    fmt(height)
+                    "q {left:.4} {bottom:.4} {width:.4} {height:.4} re W n"
                 ));
                 if let Some([x1, y1, x2, y2]) = layout.plot_area {
                     let to_pdf = |point: [f64; 2]| {
@@ -448,11 +481,11 @@ impl PdfContent {
                     let min = to_pdf([x1, y1]);
                     let max = to_pdf([x2, y2]);
                     commands.push(format!(
-                        "{} {} {} {} re W n",
-                        fmt(min[0]),
-                        fmt(min[1]),
-                        fmt(max[0] - min[0]),
-                        fmt(max[1] - min[1])
+                        "{:.4} {:.4} {:.4} {:.4} re W n",
+                        min[0],
+                        min[1],
+                        max[0] - min[0],
+                        max[1] - min[1]
                     ));
                 }
                 commands
@@ -479,19 +512,16 @@ impl PdfContent {
 
     fn begin_style(&mut self, stroke: &ResolvedStroke) -> PdfResult<()> {
         let [red, green, blue] = pdf_rgb(&stroke.print_color_rgb)?;
-        let dash = stroke
-            .dash
-            .iter()
-            .map(|value| fmt(value * MM_TO_PT / self.scale))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut dash = String::new();
+        for (idx, value) in stroke.dash.iter().enumerate() {
+            if idx > 0 {
+                dash.push(' ');
+            }
+            let _ = write!(dash, "{:.4}", value * MM_TO_PT / self.scale);
+        }
         self.commands.push(format!(
-            "q {} {} {} RG {} w [{}] 0 d",
-            fmt(red),
-            fmt(green),
-            fmt(blue),
-            fmt(stroke.line_width_mm * MM_TO_PT),
-            dash
+            "q {red:.4} {green:.4} {blue:.4} RG {:.4} w [{dash}] 0 d",
+            stroke.line_width_mm * MM_TO_PT,
         ));
         Ok(())
     }
@@ -499,20 +529,21 @@ impl PdfContent {
     fn set_fill_color(&mut self, color: &str) -> PdfResult<()> {
         let [red, green, blue] = pdf_rgb(color)?;
         self.commands
-            .push(format!("{} {} {} rg", fmt(red), fmt(green), fmt(blue)));
+            .push(format!("{red:.4} {green:.4} {blue:.4} rg"));
         Ok(())
     }
 
     fn set_stroke_color(&mut self, color: &str) -> PdfResult<()> {
         let [red, green, blue] = pdf_rgb(color)?;
         self.commands
-            .push(format!("{} {} {} RG", fmt(red), fmt(green), fmt(blue)));
+            .push(format!("{red:.4} {green:.4} {blue:.4} RG"));
         Ok(())
     }
 
     fn entity(
         &mut self,
         project: &ProjectSource,
+        entity_index: &ProjectEntityIndex<'_>,
         entity: &Entity,
         depth: usize,
         transform: Transform,
@@ -647,14 +678,15 @@ impl PdfContent {
                 ..
             } => {
                 let primitives =
-                    cad_model::dimension_primitives(project, entity).map_err(|message| {
-                        PdfError::CheckFailed(format!(
-                            "dimension {}: {message}",
-                            entity.id().as_str()
-                        ))
-                    })?;
+                    cad_model::dimension_primitives_with_index(project, entity_index, entity)
+                        .map_err(|message| {
+                            PdfError::CheckFailed(format!(
+                                "dimension {}: {message}",
+                                entity.id().as_str()
+                            ))
+                        })?;
                 for primitive in primitives {
-                    self.entity(project, &primitive, depth + 1, transform)?;
+                    self.entity(project, entity_index, &primitive, depth + 1, transform)?;
                 }
             }
             Entity::Dimension {
@@ -668,6 +700,7 @@ impl PdfContent {
                 ..
             } => self.dimension(
                 project,
+                entity_index,
                 entity,
                 transform,
                 style,
@@ -728,7 +761,7 @@ impl PdfContent {
                     ));
                     for record in &definition.entities {
                         if is_printable_entity(project, &record.entity) {
-                            self.entity(project, &record.entity, depth + 1, nested)?;
+                            self.entity(project, entity_index, &record.entity, depth + 1, nested)?;
                         }
                     }
                 }
@@ -742,11 +775,8 @@ impl PdfContent {
         let p1 = self.point(p1, transform);
         let p2 = self.point(p2, transform);
         self.commands.push(format!(
-            "{} {} m {} {} l S",
-            fmt(p1[0]),
-            fmt(p1[1]),
-            fmt(p2[0]),
-            fmt(p2[1])
+            "{:.4} {:.4} m {:.4} {:.4} l S",
+            p1[0], p1[1], p2[0], p2[1]
         ));
     }
 
@@ -755,10 +785,11 @@ impl PdfContent {
             return;
         }
         let first = self.point(points[0], transform);
-        let mut command = format!("{} {} m", fmt(first[0]), fmt(first[1]));
+        let mut command = String::with_capacity(points.len() * 24 + 8);
+        let _ = write!(command, "{:.4} {:.4} m", first[0], first[1]);
         for point in &points[1..] {
             let point = self.point(*point, transform);
-            command.push_str(&format!(" {} {} l", fmt(point[0]), fmt(point[1])));
+            let _ = write!(command, " {:.4} {:.4} l", point[0], point[1]);
         }
         command.push_str(if closed { " h S" } else { " S" });
         self.commands.push(command);
@@ -769,10 +800,11 @@ impl PdfContent {
             return;
         }
         let first = self.point(points[0], transform);
-        let mut command = format!("{} {} m", fmt(first[0]), fmt(first[1]));
+        let mut command = String::with_capacity(points.len() * 24 + 8);
+        let _ = write!(command, "{:.4} {:.4} m", first[0], first[1]);
         for point in &points[1..] {
             let point = self.point(*point, transform);
-            command.push_str(&format!(" {} {} l", fmt(point[0]), fmt(point[1])));
+            let _ = write!(command, " {:.4} {:.4} l", point[0], point[1]);
         }
         command.push_str(if fill { " h f" } else { " h S" });
         self.commands.push(command);
@@ -782,10 +814,10 @@ impl PdfContent {
         let mut path = String::new();
         for points in loops.iter().filter(|points| points.len() >= 3) {
             let first = self.point(points[0], transform);
-            path.push_str(&format!("{} {} m", fmt(first[0]), fmt(first[1])));
+            let _ = write!(path, "{:.4} {:.4} m", first[0], first[1]);
             for point in &points[1..] {
                 let point = self.point(*point, transform);
-                path.push_str(&format!(" {} {} l", fmt(point[0]), fmt(point[1])));
+                let _ = write!(path, " {:.4} {:.4} l", point[0], point[1]);
             }
             path.push_str(" h ");
         }
@@ -862,7 +894,8 @@ impl PdfContent {
         let mut theta = start_deg.to_radians();
         let (start, _) = evaluate(theta);
         let start = self.point(start, transform);
-        let mut command = format!("{} {} m", fmt(start[0]), fmt(start[1]));
+        let mut command = String::with_capacity(segments * 64 + 24);
+        let _ = write!(command, "{:.4} {:.4} m", start[0], start[1]);
         for _ in 0..segments {
             let next = theta + step;
             let (p0, d0) = evaluate(theta);
@@ -873,15 +906,11 @@ impl PdfContent {
             let c1 = self.point(c1, transform);
             let c2 = self.point(c2, transform);
             let p3 = self.point(p3, transform);
-            command.push_str(&format!(
-                " {} {} {} {} {} {} c",
-                fmt(c1[0]),
-                fmt(c1[1]),
-                fmt(c2[0]),
-                fmt(c2[1]),
-                fmt(p3[0]),
-                fmt(p3[1])
-            ));
+            let _ = write!(
+                command,
+                " {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} c",
+                c1[0], c1[1], c2[0], c2[1], p3[0], p3[1]
+            );
             theta = next;
         }
         command.push_str(" S");
@@ -905,7 +934,7 @@ impl PdfContent {
         }
         self.set_fill_color(color)?;
         let align = align.as_ref().unwrap_or(&style.align);
-        let length = text_length(value, style);
+        let length = cad_model::text_cell_length(value, style);
         let start = match align {
             TextAlign::Left => 0.0,
             TextAlign::Center => -length / 2.0,
@@ -915,14 +944,18 @@ impl PdfContent {
         let x_axis = [angle.cos(), angle.sin()];
         let y_sign = if mirror_y { -1.0 } else { 1.0 };
         let y_axis = [-angle.sin() * y_sign, angle.cos() * y_sign];
+        let scale = self.scale;
+        let model_origin = self.model_origin;
+        let paper_offset = self.paper_offset;
         let origin = |x: f64, y: f64| {
-            self.point(
-                [
-                    at[0] + x_axis[0] * x + y_axis[0] * y,
-                    at[1] + x_axis[1] * x + y_axis[1] * y,
-                ],
-                transform,
-            )
+            let point = transform.point([
+                at[0] + x_axis[0] * x + y_axis[0] * y,
+                at[1] + x_axis[1] * x + y_axis[1] * y,
+            ]);
+            [
+                ((point[0] - model_origin[0]) / scale + paper_offset[0]) * MM_TO_PT,
+                ((point[1] - model_origin[1]) / scale + paper_offset[1]) * MM_TO_PT,
+            ]
         };
         let base = origin(0.0, 0.0);
         let width = origin(style.width, 0.0);
@@ -934,22 +967,13 @@ impl PdfContent {
             height[1] - base[1],
         ];
         let advance = style.width + style.spacing;
-        let positions = value
-            .chars()
-            .enumerate()
-            .map(|(index, character)| (origin(start + index as f64 * advance, 0.0), character))
-            .collect::<Vec<_>>();
         self.commands.push("BT /F1 1 Tf".to_owned());
-        for (position, character) in positions {
+        for (index, character) in value.chars().enumerate() {
+            let position = origin(start + index as f64 * advance, 0.0);
+            let cid = self.font.cid(character)?;
             self.commands.push(format!(
-                "{} {} {} {} {} {} Tm <{}> Tj",
-                fmt(matrix[0]),
-                fmt(matrix[1]),
-                fmt(matrix[2]),
-                fmt(matrix[3]),
-                fmt(position[0]),
-                fmt(position[1]),
-                self.font.cid_hex(character)?
+                "{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Tm <{cid:04X}> Tj",
+                matrix[0], matrix[1], matrix[2], matrix[3], position[0], position[1],
             ));
         }
         self.commands.push("ET".to_owned());
@@ -960,6 +984,7 @@ impl PdfContent {
     fn dimension(
         &mut self,
         project: &ProjectSource,
+        entity_index: &ProjectEntityIndex<'_>,
         entity: &Entity,
         transform: Transform,
         style_id: &str,
@@ -1026,7 +1051,7 @@ impl PdfContent {
             dimension_style.arrow_size,
             &stroke.print_color_rgb,
         )?;
-        let measured = cad_model::evaluate_dimension(project, entity)
+        let measured = cad_model::evaluate_dimension_with_index(project, entity_index, entity)
             .map_err(PdfError::CheckFailed)?
             .measured;
         let label = value.map(str::to_owned).unwrap_or_else(|| {
@@ -1104,19 +1129,81 @@ impl PdfContent {
     }
 }
 
-fn text_length(value: &str, style: &TextStyleDef) -> f64 {
-    let count = value.chars().count();
-    ((count as f64) * style.width + (count.saturating_sub(1) as f64) * style.spacing).max(0.0)
+struct BundledFont {
+    face: ttf_parser::Face<'static>,
+    ascii_glyphs: [Option<u16>; 128],
+    units_per_em: u16,
+    ascender: i16,
+    descender: i16,
+    cap_height: i16,
+    bbox: ttf_parser::Rect,
+}
+
+fn bundled_font() -> PdfResult<&'static BundledFont> {
+    static BUNDLED_FONT: OnceLock<Result<BundledFont, String>> = OnceLock::new();
+    BUNDLED_FONT
+        .get_or_init(|| {
+            let face = ttf_parser::Face::parse(M_PLUS_REGULAR, 0)
+                .map_err(|error| format!("bundled M+ font is invalid: {error:?}"))?;
+            let mut ascii_glyphs = [None; 128];
+            for (byte, slot) in ascii_glyphs.iter_mut().enumerate() {
+                if let Some(ch) = char::from_u32(byte as u32) {
+                    *slot = face.glyph_index(ch).map(|gid| gid.0);
+                }
+            }
+            let units_per_em = face.units_per_em();
+            let ascender = face.ascender();
+            let descender = face.descender();
+            let cap_height = face.capital_height().unwrap_or(ascender);
+            let bbox = face.global_bounding_box();
+            Ok(BundledFont {
+                face,
+                ascii_glyphs,
+                units_per_em,
+                ascender,
+                descender,
+                cap_height,
+                bbox,
+            })
+        })
+        .as_ref()
+        .map_err(|message| PdfError::Style(message.clone()))
+}
+
+type FontSubsetCache = Mutex<HashMap<Vec<u16>, Arc<[u8]>>>;
+
+fn subset_font_cached(
+    remapped_gids: &[u16],
+    remapper: &subsetter::GlyphRemapper,
+) -> PdfResult<Arc<[u8]>> {
+    static SUBSET_CACHE: OnceLock<FontSubsetCache> = OnceLock::new();
+    let cache = SUBSET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(remapped_gids)
+    {
+        return Ok(Arc::clone(cached));
+    }
+    let bytes: Arc<[u8]> = subsetter::subset(M_PLUS_REGULAR, 0, remapper)
+        .map_err(|error| PdfError::Style(format!("failed to subset bundled M+ font: {error}")))?
+        .into();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(remapped_gids.to_vec(), Arc::clone(&bytes));
+    }
+    Ok(bytes)
 }
 
 struct PdfFontSubset {
-    face: ttf_parser::Face<'static>,
+    font: &'static BundledFont,
     remapper: subsetter::GlyphRemapper,
+    remapped_gids: Vec<u16>,
     unicode_by_cid: BTreeMap<u16, char>,
 }
 
 struct EmbeddedPdfFont {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     unicode_by_cid: BTreeMap<u16, char>,
     units_per_em: u16,
     ascender: i16,
@@ -1127,42 +1214,44 @@ struct EmbeddedPdfFont {
 
 impl PdfFontSubset {
     fn new() -> PdfResult<Self> {
-        let face = ttf_parser::Face::parse(M_PLUS_REGULAR, 0)
-            .map_err(|error| PdfError::Style(format!("bundled M+ font is invalid: {error:?}")))?;
         Ok(Self {
-            face,
+            font: bundled_font()?,
             remapper: subsetter::GlyphRemapper::new(),
+            remapped_gids: Vec::new(),
             unicode_by_cid: BTreeMap::new(),
         })
     }
 
-    fn cid_hex(&mut self, character: char) -> PdfResult<String> {
-        let glyph = self.face.glyph_index(character).ok_or_else(|| {
+    fn cid(&mut self, character: char) -> PdfResult<u16> {
+        let gid = if (character as u32) < 128 {
+            self.font.ascii_glyphs[character as usize]
+        } else {
+            self.font.face.glyph_index(character).map(|id| id.0)
+        }
+        .ok_or_else(|| {
             PdfError::Style(format!(
                 "bundled PDF font has no glyph for U+{:04X}",
                 u32::from(character)
             ))
         })?;
-        let cid = self.remapper.remap(glyph.0);
-        self.unicode_by_cid.entry(cid).or_insert(character);
-        Ok(format!("{cid:04X}"))
+        let cid = self.remapper.remap(gid);
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.unicode_by_cid.entry(cid) {
+            entry.insert(character);
+            self.remapped_gids.push(gid);
+        }
+        Ok(cid)
     }
 
     fn finish(self) -> PdfResult<EmbeddedPdfFont> {
-        let bytes = subsetter::subset(M_PLUS_REGULAR, 0, &self.remapper).map_err(|error| {
-            PdfError::Style(format!("failed to subset bundled M+ font: {error}"))
-        })?;
+        let bytes = subset_font_cached(&self.remapped_gids, &self.remapper)?;
         Ok(EmbeddedPdfFont {
             bytes,
             unicode_by_cid: self.unicode_by_cid,
-            units_per_em: self.face.units_per_em(),
-            ascender: self.face.ascender(),
-            descender: self.face.descender(),
-            cap_height: self
-                .face
-                .capital_height()
-                .unwrap_or_else(|| self.face.ascender()),
-            bbox: self.face.global_bounding_box(),
+            units_per_em: self.font.units_per_em,
+            ascender: self.font.ascender,
+            descender: self.font.descender,
+            cap_height: self.font.cap_height,
+            bbox: self.font.bbox,
         })
     }
 }
@@ -1206,10 +1295,7 @@ fn pdf_rgb(value: &str) -> PdfResult<[f64; 3]> {
     Ok([component(0..2)?, component(2..4)?, component(4..6)?])
 }
 
-fn fmt(value: f64) -> String {
-    format!("{value:.4}")
-}
-
+#[cfg(test)]
 fn build_pdf(
     width_mm: f64,
     height_mm: f64,
@@ -1553,7 +1639,7 @@ mod tests {
     fn embedded_font_rejects_missing_glyphs() {
         let mut font = PdfFontSubset::new().expect("bundled font");
         let error = font
-            .cid_hex('\u{1F9EA}')
+            .cid('\u{1F9EA}')
             .expect_err("unsupported emoji must not become a replacement glyph");
         assert!(error.to_string().contains("U+1F9EA"));
     }
@@ -1628,8 +1714,9 @@ mod tests {
         };
         let mut content = PdfContent::new(210.0, 297.0, 1.0, &layout).expect("PDF content");
 
+        let index = ProjectEntityIndex::new(&project);
         content
-            .entity(&project, &reference, 0, Transform::identity())
+            .entity(&project, &index, &reference, 0, Transform::identity())
             .expect("block should render");
 
         let commands = content.commands.join("\n");
@@ -1640,10 +1727,12 @@ mod tests {
         let mut reflected = serde_json::to_value(reference).unwrap();
         reflected["mirror_x"] = serde_json::json!(true);
         content.commands.clear();
+        let reflected_entity: Entity = serde_json::from_value(reflected).unwrap();
         content
             .entity(
                 &project,
-                &serde_json::from_value(reflected).unwrap(),
+                &index,
+                &reflected_entity,
                 0,
                 Transform::identity(),
             )
@@ -1677,7 +1766,13 @@ mod tests {
         let mut content = PdfContent::new(210.0, 297.0, 1.0, &layout).expect("PDF content");
 
         content
-            .entity(&project, &hatch, 0, Transform::identity())
+            .entity(
+                &project,
+                &ProjectEntityIndex::new(&project),
+                &hatch,
+                0,
+                Transform::identity(),
+            )
             .expect("hatch should render");
 
         let fill = content
@@ -1741,11 +1836,12 @@ mod tests {
             viewports: vec![],
         };
         let mut content = PdfContent::new(297.0, 210.0, 100.0, &layout).expect("PDF content");
+        let index = ProjectEntityIndex::new(&project);
         content
-            .entity(&project, &text, 0, Transform::identity())
+            .entity(&project, &index, &text, 0, Transform::identity())
             .expect("text should render");
         content
-            .entity(&project, &dimension, 0, Transform::identity())
+            .entity(&project, &index, &dimension, 0, Transform::identity())
             .expect("dimension should render");
 
         let commands = content.commands.join("\n");

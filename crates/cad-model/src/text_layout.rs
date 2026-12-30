@@ -53,6 +53,12 @@ pub fn upright_text_glyphs(
     glyphs
 }
 
+#[must_use]
+pub fn text_cell_length(value: &str, style: &TextStyleDef) -> f64 {
+    let count = value.chars().count();
+    ((count as f64) * style.width + (count.saturating_sub(1) as f64) * style.spacing).max(0.0)
+}
+
 pub fn upright_text_bbox(
     at: Point,
     rotation_deg: f64,

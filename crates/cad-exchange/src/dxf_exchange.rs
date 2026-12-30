@@ -1,6 +1,6 @@
 //! DXF exchange adapter. Unsupported geometry is reported, never silently lost.
 mod import;
-use cad_model::{Entity, Point, ProjectSource};
+use cad_model::{Entity, Point, ProjectEntityIndex, ProjectSource};
 use dxf::{
     Drawing, Point as DxfPoint, Vector, entities as dx,
     enums::{AcadVersion, Units},
@@ -155,6 +155,7 @@ fn export_impl(project: &ProjectSource, drawing_name: &str, strict: bool) -> Res
             ..Default::default()
         });
     }
+    let entity_index = ProjectEntityIndex::new(project);
     for (name, definition) in &project.blocks {
         let mut block = dxf::Block {
             name: name.clone(),
@@ -163,14 +164,17 @@ fn export_impl(project: &ProjectSource, drawing_name: &str, strict: bool) -> Res
             ..Default::default()
         };
         for record in &definition.entities {
-            block
-                .entities
-                .extend(convert_entity(project, &record.entity, &mut report)?);
+            block.entities.extend(convert_entity(
+                project,
+                &entity_index,
+                &record.entity,
+                &mut report,
+            )?);
         }
         drawing.add_block(block);
     }
     for record in &source.entities {
-        for entity in convert_entity(project, &record.entity, &mut report)? {
+        for entity in convert_entity(project, &entity_index, &record.entity, &mut report)? {
             drawing.add_entity(entity);
         }
     }
@@ -194,6 +198,7 @@ fn export_impl(project: &ProjectSource, drawing_name: &str, strict: bool) -> Res
 
 fn convert_entity(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     entity: &Entity,
     report: &mut ExchangeReport,
 ) -> Result<Vec<dx::Entity>> {
@@ -377,8 +382,11 @@ fn convert_entity(
         }
         Entity::Dimension { .. } => {
             report.warning(Some(entity),"dimension_expansion","Evaluated dimensions expand to geometry and text; editable dimension associations are not preserved.");
-            for primitive in cad_model::dimension_primitives(project, entity).map_err(invalid)? {
-                entities.extend(convert_entity(project, &primitive, report)?);
+            for primitive in
+                cad_model::dimension_primitives_with_index(project, entity_index, entity)
+                    .map_err(invalid)?
+            {
+                entities.extend(convert_entity(project, entity_index, &primitive, report)?);
             }
             return Ok(entities);
         }

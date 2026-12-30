@@ -31,7 +31,7 @@ pub fn export(
     let snapshot =
         cad_git::snapshot(project, &cad_git::Revision::parse(revision)).into_diagnostic()?;
     let source = &snapshot.source;
-    let check = cad_check::check_project(&source.root);
+    let check = cad_check::check_loaded_project(source);
     if !check.is_ok() {
         return Err(miette!(
             "export source failed CAD validation: {}",
@@ -115,17 +115,8 @@ pub fn export(
     let mut pages = Vec::new();
     for (index, (name, layout)) in selections.iter().enumerate() {
         let prefix = format!("{:03}", index + 1);
-        let mut page_source = source.clone();
-        if let Some(layout) = layout {
-            page_source
-                .drawings
-                .iter_mut()
-                .find(|drawing| drawing.name == *name)
-                .expect("validated drawing")
-                .layouts
-                .active_layout = layout.clone();
-        }
-        let svg = cad_render_svg::render_drawing_svg(&page_source, name).into_diagnostic()?;
+        let svg = cad_render_svg::render_drawing_layout_svg(source, name, layout.as_deref())
+            .into_diagnostic()?;
         files.push(publish(
             directory,
             &format!("{prefix}.svg"),
@@ -135,14 +126,16 @@ pub fn export(
             let png = crate::preview_png::render(&svg, dpi)?;
             files.push(publish(directory, &format!("{prefix}.png"), &png)?);
         }
-        let drawing = page_source
+        let drawing = source
             .drawings
             .iter()
             .find(|drawing| drawing.name == *name)
             .expect("validated drawing");
-        pages.push(
-            json!({ "page": index + 1, "drawing": name, "layout": drawing.layouts.active() }),
-        );
+        let resolved_layout = layout
+            .as_deref()
+            .and_then(|name| drawing.layouts.layouts.get(name))
+            .or_else(|| drawing.layouts.active());
+        pages.push(json!({ "page": index + 1, "drawing": name, "layout": resolved_layout }));
         if jww {
             let output = directory.join(format!("{prefix}.jww"));
             let report_path = directory.join(format!("{prefix}.jww.report.json"));
@@ -211,7 +204,7 @@ pub fn export(
     Ok(())
 }
 
-fn publish(directory: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
+pub(super) fn publish(directory: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
     cad_edit::atomic_publish(&directory.join(name), bytes, false).into_diagnostic()?;
     Ok(
         json!({ "path": name, "bytes": bytes.len(), "blake3": blake3::hash(bytes).to_hex().to_string() }),

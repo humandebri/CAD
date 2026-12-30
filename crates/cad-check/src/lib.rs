@@ -6,7 +6,7 @@
 use cad_model::{Entity, EntityRecord, ModelError, ProjectSource, entity_bbox};
 use encoding_rs::SHIFT_JIS;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub const CHECK_SCHEMA_VERSION: &str = cad_model::CURRENT_SCHEMA_VERSION;
@@ -656,6 +656,7 @@ fn push_jww_diagnostic(
 
 struct Checker<'a> {
     project: &'a ProjectSource,
+    entity_index: cad_model::ProjectEntityIndex<'a>,
     diagnostics: Vec<CheckDiagnostic>,
 }
 
@@ -663,6 +664,7 @@ impl<'a> Checker<'a> {
     fn new(project: &'a ProjectSource) -> Self {
         Self {
             project,
+            entity_index: cad_model::ProjectEntityIndex::new(project),
             diagnostics: Vec::new(),
         }
     }
@@ -935,7 +937,7 @@ impl<'a> Checker<'a> {
                             .to_owned(),
                     );
                 }
-                if let Some((paper_width, paper_height)) = layout_paper_size(layout)
+                if let Some((paper_width, paper_height)) = cad_model::layout_paper_size_mm(layout)
                     && layout
                         .margins
                         .iter()
@@ -955,14 +957,29 @@ impl<'a> Checker<'a> {
     }
 
     fn check_entities(&mut self) {
-        let blocks = self.defined_blocks();
-        let mut ids = BTreeMap::<String, String>::new();
+        let total_entities: usize = self
+            .project
+            .blocks
+            .values()
+            .map(|b| b.entities.len())
+            .sum::<usize>()
+            + self
+                .project
+                .drawings
+                .iter()
+                .map(|d| d.entities.len())
+                .sum::<usize>();
+        let mut files = Vec::with_capacity(self.project.blocks.len() + self.project.drawings.len());
+        let mut ids = HashMap::<&'a str, usize>::with_capacity(total_entities);
 
         for (block_id, definition) in &self.project.blocks {
-            let file = format!("blocks/{block_id}/entities.ndjson");
+            let file_idx = files.len();
+            files.push(format!("blocks/{block_id}/entities.ndjson"));
             for record in &definition.entities {
-                let id = record.entity.id().as_str().to_owned();
-                if let Some(first_file) = ids.insert(id.clone(), file.clone()) {
+                let id = record.entity.id().as_str();
+                if let Some(&first_idx) = ids.get(id) {
+                    let file = files[file_idx].clone();
+                    let first_file = files[first_idx].clone();
                     self.push_entity(
                         &file,
                         record,
@@ -970,15 +987,20 @@ impl<'a> Checker<'a> {
                         Some("id"),
                         format!("entity id {id:?} already appears in {first_file}"),
                     );
+                } else {
+                    ids.insert(id, file_idx);
                 }
             }
         }
 
         for drawing in &self.project.drawings {
+            let file_idx = files.len();
+            let file = self.entity_file(&drawing.name);
+            files.push(file.clone());
             for record in &drawing.entities {
-                let file = self.entity_file(&drawing.name);
-                let id = record.entity.id().as_str().to_owned();
-                if let Some(first_file) = ids.insert(id.clone(), file.clone()) {
+                let id = record.entity.id().as_str();
+                if let Some(&first_idx) = ids.get(id) {
+                    let first_file = files[first_idx].clone();
                     self.push_entity(
                         &file,
                         record,
@@ -986,9 +1008,11 @@ impl<'a> Checker<'a> {
                         Some("id"),
                         format!("entity id {id:?} already appears in {first_file}"),
                     );
+                } else {
+                    ids.insert(id, file_idx);
                 }
 
-                self.check_entity_references(&file, record, &blocks);
+                self.check_entity_references(&file, record);
                 self.check_entity_geometry(&file, record);
                 self.check_annotation_layer(&file, record);
             }
@@ -996,13 +1020,12 @@ impl<'a> Checker<'a> {
     }
 
     fn check_blocks(&mut self) {
-        let blocks = self.defined_blocks();
         let mut dependencies = BTreeMap::<String, Vec<String>>::new();
         for (block_id, definition) in &self.project.blocks {
             let file = format!("blocks/{block_id}/entities.ndjson");
             let mut refs = Vec::new();
             for record in &definition.entities {
-                self.check_entity_references(&file, record, &blocks);
+                self.check_entity_references(&file, record);
                 self.check_entity_geometry(&file, record);
                 if let Entity::BlockRef { block, .. } = &record.entity {
                     refs.push(block.clone());
@@ -1026,12 +1049,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_entity_references(
-        &mut self,
-        file: &str,
-        record: &EntityRecord,
-        blocks: &BTreeSet<String>,
-    ) {
+    fn check_entity_references(&mut self, file: &str, record: &EntityRecord) {
         let layer = record.entity.layer();
         if !self.project.layers.layers.contains_key(layer) {
             self.push_entity(
@@ -1102,7 +1120,11 @@ impl<'a> Checker<'a> {
                 }
             }
             Entity::Dimension { style, .. } => {
-                if let Err(message) = cad_model::evaluate_dimension(self.project, &record.entity) {
+                if let Err(message) = cad_model::evaluate_dimension_with_index(
+                    self.project,
+                    &self.entity_index,
+                    &record.entity,
+                ) {
                     self.push_entity(
                         file,
                         record,
@@ -1122,7 +1144,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Entity::BlockRef { block, .. } => {
-                if !blocks.contains(block) {
+                if !self.project.blocks.contains_key(block) {
                     self.push_entity(
                         file,
                         record,
@@ -1285,13 +1307,18 @@ impl<'a> Checker<'a> {
                         "solid must contain three or four points".to_owned(),
                     );
                 }
-                if polygon_is_degenerate(points) {
+                let ring = dedup_closed_ring(points);
+                if polygon_is_degenerate(points)
+                    || ring.len() < 3
+                    || has_self_intersection(&ring, true)
+                {
                     self.push_entity(
                         file,
                         record,
                         "geometry.degenerate_solid",
                         Some("points"),
-                        "solid points must be distinct and enclose a non-zero area".to_owned(),
+                        "solid points must be distinct, non-intersecting, and enclose a non-zero area"
+                            .to_owned(),
                     );
                 }
             }
@@ -1554,10 +1581,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn defined_blocks(&self) -> BTreeSet<String> {
-        self.project.blocks.keys().cloned().collect()
-    }
-
     fn entity_file(&self, drawing_name: &str) -> String {
         format!("drawings/{drawing_name}/entities.ndjson")
     }
@@ -1728,21 +1751,6 @@ fn is_rgb_hex(value: &str) -> bool {
         && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn layout_paper_size(layout: &cad_model::LayoutConfig) -> Option<(f64, f64)> {
-    let (width, height) = match layout.paper.as_str() {
-        "A0" => (841.0, 1189.0),
-        "A1" => (594.0, 841.0),
-        "A2" => (420.0, 594.0),
-        "A3" => (297.0, 420.0),
-        "A4" => (210.0, 297.0),
-        _ => return None,
-    };
-    Some(match layout.orientation {
-        cad_model::SheetOrientation::Portrait => (width, height),
-        cad_model::SheetOrientation::Landscape => (height, width),
-    })
-}
-
 fn polygon_is_degenerate(points: &[[f64; 2]]) -> bool {
     if points.len() < 3
         || points
@@ -1767,7 +1775,30 @@ fn polygon_is_degenerate(points: &[[f64; 2]]) -> bool {
     area_twice.abs() <= EPSILON_MM * EPSILON_MM
 }
 
+fn dedup_closed_ring(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut ring: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for &point in points {
+        if !point[0].is_finite() || !point[1].is_finite() {
+            return points.to_vec();
+        }
+        if ring
+            .last()
+            .is_none_or(|prev| distance(*prev, point) > EPSILON_MM)
+        {
+            ring.push(point);
+        }
+    }
+    while ring.len() > 1 && distance(ring[0], *ring.last().unwrap()) <= EPSILON_MM {
+        ring.pop();
+    }
+    ring
+}
+
 fn has_self_intersection(points: &[[f64; 2]], closed: bool) -> bool {
+    // Invalid coordinates are diagnosed separately; never feed them to the spatial index.
+    if points.iter().flatten().any(|value| !value.is_finite()) {
+        return false;
+    }
     let mut segments: Vec<([f64; 2], [f64; 2])> = points
         .windows(2)
         .map(|window| (window[0], window[1]))
@@ -1775,11 +1806,47 @@ fn has_self_intersection(points: &[[f64; 2]], closed: bool) -> bool {
     if closed && points.len() > 2 && distance(points[points.len() - 1], points[0]) > EPSILON_MM {
         segments.push((points[points.len() - 1], points[0]));
     }
-
-    // Invalid coordinates are diagnosed separately; never feed them to the spatial index.
-    if points.iter().flatten().any(|value| !value.is_finite()) {
+    if segments.len() < 2 {
         return false;
     }
+
+    // Check adjacent segments for 180-degree fold-backs / collapsed closed spikes.
+    for pair in segments.windows(2) {
+        if adjacent_segments_fold_back(pair[0], pair[1]) {
+            return true;
+        }
+    }
+    if closed && adjacent_segments_fold_back(segments[segments.len() - 1], segments[0]) {
+        return true;
+    }
+
+    // Fast stack-only path for typical CAD polylines and hatch loops (avoid R-tree heap build).
+    if segments.len() <= 24 {
+        for left_index in 0..segments.len() {
+            let a = segments[left_index];
+            let a_min_x = a.0[0].min(a.1[0]) - EPSILON_MM;
+            let a_max_x = a.0[0].max(a.1[0]) + EPSILON_MM;
+            let a_min_y = a.0[1].min(a.1[1]) - EPSILON_MM;
+            let a_max_y = a.0[1].max(a.1[1]) + EPSILON_MM;
+            for (right_index, &b) in segments.iter().enumerate().skip(left_index + 1) {
+                if segments_are_adjacent(left_index, right_index, segments.len(), closed) {
+                    continue;
+                }
+                if b.0[0].max(b.1[0]) < a_min_x
+                    || b.0[0].min(b.1[0]) > a_max_x
+                    || b.0[1].max(b.1[1]) < a_min_y
+                    || b.0[1].min(b.1[1]) > a_max_y
+                {
+                    continue;
+                }
+                if segments_intersect(a, b) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     use rstar::{
         RTree, RTreeObject,
         primitives::{GeomWithData, Rectangle},
@@ -1819,26 +1886,58 @@ fn segments_are_adjacent(left: usize, right: usize, len: usize, closed: bool) ->
     right == left + 1 || (closed && left == 0 && right + 1 == len)
 }
 
+fn adjacent_segments_fold_back(first: ([f64; 2], [f64; 2]), second: ([f64; 2], [f64; 2])) -> bool {
+    let eps_sq = EPSILON_MM * EPSILON_MM;
+    // Shared seam must actually meet within EPSILON_MM.
+    if point_dist_sq(first.1, second.0) > eps_sq {
+        return false;
+    }
+    let u = [first.0[0] - first.1[0], first.0[1] - first.1[1]];
+    let v = [second.1[0] - second.0[0], second.1[1] - second.0[1]];
+    let len_u_sq = u[0] * u[0] + u[1] * u[1];
+    let len_v_sq = v[0] * v[0] + v[1] * v[1];
+    if len_u_sq <= eps_sq || len_v_sq <= eps_sq {
+        return false;
+    }
+    (u[0] * v[0] + u[1] * v[1] > 0.0)
+        && (point_to_segment_dist_sq(first.0, second) <= eps_sq
+            || point_to_segment_dist_sq(second.1, first) <= eps_sq)
+}
+
 fn segments_intersect(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) -> bool {
     let d1 = direction(a.0, a.1, b.0);
     let d2 = direction(a.0, a.1, b.1);
     let d3 = direction(b.0, b.1, a.0);
     let d4 = direction(b.0, b.1, a.1);
 
-    let crosses = ((d1 > EPSILON_MM && d2 < -EPSILON_MM) || (d1 < -EPSILON_MM && d2 > EPSILON_MM))
-        && ((d3 > EPSILON_MM && d4 < -EPSILON_MM) || (d3 < -EPSILON_MM && d4 > EPSILON_MM));
-    crosses
-        || (d1.abs() <= EPSILON_MM && point_on_segment(b.0, a))
-        || (d2.abs() <= EPSILON_MM && point_on_segment(b.1, a))
-        || (d3.abs() <= EPSILON_MM && point_on_segment(a.0, b))
-        || (d4.abs() <= EPSILON_MM && point_on_segment(a.1, b))
+    let strictly_crosses = ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
+    if strictly_crosses {
+        return true;
+    }
+    let eps_sq = EPSILON_MM * EPSILON_MM;
+    point_to_segment_dist_sq(b.0, a) <= eps_sq
+        || point_to_segment_dist_sq(b.1, a) <= eps_sq
+        || point_to_segment_dist_sq(a.0, b) <= eps_sq
+        || point_to_segment_dist_sq(a.1, b) <= eps_sq
 }
 
-fn point_on_segment(point: [f64; 2], segment: ([f64; 2], [f64; 2])) -> bool {
-    point[0] >= segment.0[0].min(segment.1[0]) - EPSILON_MM
-        && point[0] <= segment.0[0].max(segment.1[0]) + EPSILON_MM
-        && point[1] >= segment.0[1].min(segment.1[1]) - EPSILON_MM
-        && point[1] <= segment.0[1].max(segment.1[1]) + EPSILON_MM
+fn point_dist_sq(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    dx * dx + dy * dy
+}
+
+fn point_to_segment_dist_sq(point: [f64; 2], segment: ([f64; 2], [f64; 2])) -> f64 {
+    let vx = segment.1[0] - segment.0[0];
+    let vy = segment.1[1] - segment.0[1];
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= f64::EPSILON {
+        return point_dist_sq(point, segment.0);
+    }
+    let t = (((point[0] - segment.0[0]) * vx + (point[1] - segment.0[1]) * vy) / len_sq)
+        .clamp(0.0, 1.0);
+    point_dist_sq(point, [segment.0[0] + t * vx, segment.0[1] + t * vy])
 }
 
 fn direction(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
@@ -1866,12 +1965,19 @@ mod tests {
                 if closed && distance(points[0], *points.last().unwrap()) > EPSILON_MM {
                     segments.push((*points.last().unwrap(), points[0]));
                 }
-                let expected = (0..segments.len()).any(|a| {
-                    ((a + 1)..segments.len()).any(|b| {
-                        !segments_are_adjacent(a, b, segments.len(), closed)
-                            && segments_intersect(segments[a], segments[b])
-                    })
-                });
+                let expected_adj = segments
+                    .windows(2)
+                    .any(|pair| adjacent_segments_fold_back(pair[0], pair[1]))
+                    || (closed
+                        && segments.len() >= 2
+                        && adjacent_segments_fold_back(segments[segments.len() - 1], segments[0]));
+                let expected = expected_adj
+                    || (0..segments.len()).any(|a| {
+                        ((a + 1)..segments.len()).any(|b| {
+                            !segments_are_adjacent(a, b, segments.len(), closed)
+                                && segments_intersect(segments[a], segments[b])
+                        })
+                    });
                 assert_eq!(has_self_intersection(&points, closed), expected);
             }
         }
@@ -2383,5 +2489,221 @@ mod tests {
         format!(
             r#"{{"schema_version":"0.3","id":"{id}","type":"block_ref","layer":"{layer}","block":"{block}","at":[0.0,0.0],"rotation_deg":0.0,"scale":1.0}}"#
         )
+    }
+
+    use proptest::prelude::*;
+
+    fn rotate_translate(point: [f64; 2], angle_rad: f64, shift: [f64; 2]) -> [f64; 2] {
+        let (s, c) = angle_rad.sin_cos();
+        [
+            point[0] * c - point[1] * s + shift[0],
+            point[0] * s + point[1] * c + shift[1],
+        ]
+    }
+
+    /// Independent Euclidean minimum distance between two closed segments `s1 = (a, b)`
+    /// and `s2 = (c, d)`, computed directly via parametric 2x2 intersection + endpoint projections
+    /// without calling any production predicate under test.
+    fn independent_segment_distance(s1: ([f64; 2], [f64; 2]), s2: ([f64; 2], [f64; 2])) -> f64 {
+        let (a, b) = s1;
+        let (c, d) = s2;
+        let u = [b[0] - a[0], b[1] - a[1]];
+        let v = [d[0] - c[0], d[1] - c[1]];
+        let w = [c[0] - a[0], c[1] - a[1]];
+        let denom = u[0] * v[1] - u[1] * v[0];
+        if denom.abs() > 1e-12 {
+            let t = (w[0] * v[1] - w[1] * v[0]) / denom;
+            let s = (w[0] * u[1] - w[1] * u[0]) / denom;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&s) {
+                return 0.0;
+            }
+        }
+        let pt_seg = |p: [f64; 2], p0: [f64; 2], p1: [f64; 2]| -> f64 {
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((p[0] - p0[0]) * dx + (p[1] - p0[1]) * dy) / len2).clamp(0.0, 1.0)
+            };
+            let qx = p0[0] + t * dx;
+            let qy = p0[1] + t * dy;
+            (p[0] - qx).hypot(p[1] - qy)
+        };
+        pt_seg(a, c, d)
+            .min(pt_seg(b, c, d))
+            .min(pt_seg(c, a, b))
+            .min(pt_seg(d, a, b))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::with_cases(96)
+        })]
+
+        #[test]
+        fn prop_spatial_and_stack_self_intersection_match_pairwise_oracle(
+            coords in proptest::collection::vec((-5000.0_f64..5000.0, -5000.0_f64..5000.0), 3..36),
+            scale in prop_oneof![Just(0.01_f64), Just(1.0_f64), Just(100.0_f64)],
+            closed in any::<bool>(),
+        ) {
+            let points: Vec<[f64; 2]> = coords
+                .into_iter()
+                .map(|(x, y)| [x * scale, y * scale])
+                .collect();
+            let mut segments: Vec<_> = points.windows(2).map(|w| (w[0], w[1])).collect();
+            if closed && points.len() > 2 && distance(points[points.len() - 1], points[0]) > EPSILON_MM {
+                segments.push((points[points.len() - 1], points[0]));
+            }
+            let expected_adj = segments
+                .windows(2)
+                .any(|pair| adjacent_segments_fold_back(pair[0], pair[1]))
+                || (closed
+                    && segments.len() >= 2
+                    && adjacent_segments_fold_back(segments[segments.len() - 1], segments[0]));
+            let expected_non_adj = (0..segments.len()).any(|i| {
+                ((i + 1)..segments.len()).any(|j| {
+                    !segments_are_adjacent(i, j, segments.len(), closed)
+                        && segments_intersect(segments[i], segments[j])
+                })
+            });
+            prop_assert_eq!(has_self_intersection(&points, closed), expected_adj || expected_non_adj);
+        }
+
+        #[test]
+        fn prop_segment_intersection_is_symmetric_and_rigid_motion_invariant(
+            ax in -1000.0_f64..1000.0,
+            ay in -1000.0_f64..1000.0,
+            bx in -1000.0_f64..1000.0,
+            by in -1000.0_f64..1000.0,
+            cx in -1000.0_f64..1000.0,
+            cy in -1000.0_f64..1000.0,
+            dx in -1000.0_f64..1000.0,
+            dy in -1000.0_f64..1000.0,
+            angle_deg in -180.0_f64..180.0,
+            tx in -10_000.0_f64..10_000.0,
+            ty in -10_000.0_f64..10_000.0,
+        ) {
+            let s1 = ([ax, ay], [bx, by]);
+            let s2 = ([cx, cy], [dx, dy]);
+            // Symmetry & orientation reversal invariants
+            prop_assert_eq!(segments_intersect(s1, s2), segments_intersect(s2, s1));
+            prop_assert_eq!(segments_intersect(s1, s2), segments_intersect((s1.1, s1.0), s2));
+            prop_assert_eq!(segments_intersect(s1, s2), segments_intersect(s1, (s2.1, s2.0)));
+
+            // Independent Euclidean distance oracle agreement & rigid motion isometry invariance
+            // away from the floating-point tolerance boundary
+            let exact_dist = independent_segment_distance(s1, s2);
+            if (exact_dist - EPSILON_MM).abs() > 1e-6 {
+                prop_assert_eq!(segments_intersect(s1, s2), exact_dist <= EPSILON_MM);
+                let rad = angle_deg.to_radians();
+                let shift = [tx, ty];
+                let r1 = (
+                    rotate_translate(s1.0, rad, shift),
+                    rotate_translate(s1.1, rad, shift),
+                );
+                let r2 = (
+                    rotate_translate(s2.0, rad, shift),
+                    rotate_translate(s2.1, rad, shift),
+                );
+                prop_assert_eq!(segments_intersect(s1, s2), segments_intersect(r1, r2));
+            }
+        }
+
+        #[test]
+        fn prop_counterexamples_1_2_3_never_escape_checker(
+            half_span in 0.005_f64..5000.0,
+            wall_len in 5.0_f64..10_000.0,
+            fold_ratio in 0.05_f64..0.95,
+            quad_w in 10.0_f64..5000.0,
+            quad_h1 in 10.0_f64..5000.0,
+            quad_h2 in 10.0_f64..5000.0,
+        ) {
+            let temp = fixture_project();
+            // Counterexample 1: Micro-to-macro perpendicular crossing bowtie hatch loop
+            let bowtie_hatch = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000101",
+                "type": "hatch",
+                "layer": "0-1",
+                "pattern": "solid",
+                "fill": "jw_black",
+                "angle_deg": 0.0,
+                "scale": 1.0,
+                "loops": [[
+                    [-half_span, 0.0],
+                    [half_span, 0.0],
+                    [0.0, half_span],
+                    [0.0, -half_span]
+                ]]
+            });
+            // Counterexample 2a: 2-segment closed spike [A, B, A]
+            let closed_spike = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000102",
+                "type": "polyline",
+                "layer": "0-1",
+                "points": [[0.0, 0.0], [wall_len, 0.0], [0.0, 0.0]],
+                "closed": true
+            });
+            // Counterexample 2b: 180-degree adjacent fold-back inside closed polygon
+            let folded_poly = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000103",
+                "type": "polyline",
+                "layer": "0-1",
+                "points": [
+                    [0.0, 0.0],
+                    [wall_len, 0.0],
+                    [wall_len * fold_ratio, 0.0],
+                    [wall_len * fold_ratio, wall_len],
+                    [0.0, wall_len],
+                    [0.0, 0.0]
+                ],
+                "closed": true
+            });
+            // Counterexample 3: Asymmetric crossing 4-point solid vs JWW 4-point triangle
+            let crossing_solid = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000104",
+                "type": "solid",
+                "layer": "0-1",
+                "points": [[0.0, 0.0], [quad_w, quad_h1], [quad_w, 0.0], [0.0, quad_h2]],
+                "fill": "jw_black"
+            });
+            let valid_jww_triangle_solid = serde_json::json!({
+                "schema_version": "0.3",
+                "id": "ent_01JZ0000000000000000000105",
+                "type": "solid",
+                "layer": "0-1",
+                "points": [[0.0, 0.0], [quad_w, 0.0], [quad_w, quad_h1], [quad_w, quad_h1]],
+                "fill": "jw_black"
+            });
+            write(
+                temp.path().join("drawings/plan_1f/entities.ndjson"),
+                [
+                    bowtie_hatch.to_string(),
+                    closed_spike.to_string(),
+                    folded_poly.to_string(),
+                    crossing_solid.to_string(),
+                    valid_jww_triangle_solid.to_string(),
+                ]
+                .join("\n"),
+            )
+            .unwrap();
+            let report = check_project(temp.path());
+            let has_diag = |id: &str, code: &str| {
+                report.diagnostics.iter().any(|d| {
+                    d.entity_id.as_deref() == Some(id) && d.code == code
+                })
+            };
+            prop_assert!(has_diag("ent_01JZ0000000000000000000101", "geometry.hatch_self_intersection"));
+            prop_assert!(has_diag("ent_01JZ0000000000000000000102", "geometry.self_intersection"));
+            prop_assert!(has_diag("ent_01JZ0000000000000000000103", "geometry.self_intersection"));
+            prop_assert!(has_diag("ent_01JZ0000000000000000000104", "geometry.degenerate_solid"));
+            prop_assert!(!report.diagnostics.iter().any(|d| d.entity_id.as_deref() == Some("ent_01JZ0000000000000000000105")));
+        }
     }
 }

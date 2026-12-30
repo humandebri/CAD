@@ -625,6 +625,7 @@ fn build_preserved_document(
         .find(|drawing| drawing.name == drawing_name)
         .ok_or_else(|| ExportError::DrawingNotFound(drawing_name.to_owned()))?;
     let mut context = ExportContext::new(
+        project,
         output_path,
         ExportOptions {
             allow_lossy: true,
@@ -788,7 +789,7 @@ fn convert_preserved_entities<'a>(
                 });
                 continue;
             }
-            match preserved_dimension_with_value(project, original, entity) {
+            match preserved_dimension_with_value(project, &context.entity_index, original, entity) {
                 Ok(record) => output.push(record),
                 Err(message) => context.blockers.push(ExportIssue {
                     code: "unsupported_dimension_edit".to_owned(),
@@ -901,13 +902,14 @@ fn dimension_differs_only_by_value(
 
 fn preserved_dimension_with_value(
     project: &ProjectSource,
+    entity_index: &cad_model::ProjectEntityIndex<'_>,
     original: &Record,
     entity: &Entity,
 ) -> Result<Record, String> {
     let Entity::Dimension { .. } = entity else {
         return Err("the preserved dimension changed CAD entity type".to_owned());
     };
-    let label = cad_model::evaluate_dimension(project, entity)?.label;
+    let label = cad_model::evaluate_dimension_with_index(project, entity_index, entity)?.label;
     if SHIFT_JIS.encode(&label).2 {
         return Err(format!(
             "dimension text {label:?} cannot be represented in CP932"
@@ -1078,7 +1080,7 @@ fn prepare_loaded_project(
         .iter()
         .find(|drawing| drawing.name == drawing_name)
         .ok_or_else(|| ExportError::DrawingNotFound(drawing_name.to_owned()))?;
-    let mut context = ExportContext::new(output_path, options);
+    let mut context = ExportContext::new(project, output_path, options);
     if drawing
         .layouts
         .active()
@@ -1179,6 +1181,7 @@ fn prepare_loaded_project(
 }
 
 struct ExportContext<'a> {
+    entity_index: cad_model::ProjectEntityIndex<'a>,
     output_path: &'a Path,
     options: ExportOptions,
     warnings: Vec<ExportIssue>,
@@ -1186,8 +1189,9 @@ struct ExportContext<'a> {
 }
 
 impl<'a> ExportContext<'a> {
-    fn new(output_path: &'a Path, options: ExportOptions) -> Self {
+    fn new(project: &'a ProjectSource, output_path: &'a Path, options: ExportOptions) -> Self {
         Self {
+            entity_index: cad_model::ProjectEntityIndex::new(project),
             output_path,
             options,
             warnings: Vec::new(),
@@ -1545,7 +1549,11 @@ fn convert_entity(
             measurement: Some(_),
             ..
         } => {
-            let primitives = match cad_model::dimension_primitives(project, entity) {
+            let primitives = match cad_model::dimension_primitives_with_index(
+                project,
+                &context.entity_index,
+                entity,
+            ) {
                 Ok(primitives) => primitives,
                 Err(message) => {
                     context.fatal(Some(entity), "dimension.invalid_reference", message);
@@ -1621,7 +1629,11 @@ fn convert_entity(
                 );
                 return;
             };
-            let label = match cad_model::evaluate_dimension(project, entity) {
+            let label = match cad_model::evaluate_dimension_with_index(
+                project,
+                &context.entity_index,
+                entity,
+            ) {
                 Ok(evaluated) => value.clone().unwrap_or(evaluated.label),
                 Err(message) => {
                     context.fatal(Some(entity), "dimension.invalid_reference", message);

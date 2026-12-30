@@ -545,7 +545,15 @@ impl<'de> Deserialize<'de> for EntityId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::parse(&value).map_err(serde::de::Error::custom)
+        let valid = value
+            .strip_prefix("ent_")
+            .is_some_and(|encoded| Ulid::from_string(encoded).is_ok());
+        if !valid {
+            return Err(serde::de::Error::custom(ModelError::InvalidEntityId {
+                value,
+            }));
+        }
+        Ok(Self { raw: value })
     }
 }
 
@@ -694,22 +702,33 @@ pub struct LayoutViewport {
     pub layers: Vec<String>,
 }
 
+#[must_use]
+pub fn paper_dimensions_mm(paper: &str) -> Option<(f64, f64)> {
+    match paper {
+        "A0" => Some((841.0, 1189.0)),
+        "A1" => Some((594.0, 841.0)),
+        "A2" => Some((420.0, 594.0)),
+        "A3" => Some((297.0, 420.0)),
+        "A4" => Some((210.0, 297.0)),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn layout_paper_size_mm(layout: &LayoutConfig) -> Option<(f64, f64)> {
+    let (short, long) = paper_dimensions_mm(&layout.paper)?;
+    Some(match layout.orientation {
+        SheetOrientation::Portrait => (short, long),
+        SheetOrientation::Landscape => (long, short),
+    })
+}
+
 pub fn validate_layout_viewports(
     project: &ProjectSource,
     layout: &LayoutConfig,
 ) -> Result<(), String> {
-    let (short, long) = match layout.paper.as_str() {
-        "A0" => (841., 1189.),
-        "A1" => (594., 841.),
-        "A2" => (420., 594.),
-        "A3" => (297., 420.),
-        "A4" => (210., 297.),
-        _ => return Err("Unsupported viewport sheet paper".into()),
-    };
-    let (width, height) = match layout.orientation {
-        SheetOrientation::Portrait => (short, long),
-        SheetOrientation::Landscape => (long, short),
-    };
+    let (width, height) = layout_paper_size_mm(layout)
+        .ok_or_else(|| "Unsupported viewport sheet paper".to_owned())?;
     if layout.viewports.len() > 32 {
         return Err("A sheet supports at most 32 viewports".into());
     }
@@ -926,30 +945,61 @@ pub fn hatch_line_segments(
     angle_deg: f64,
     spacing: f64,
 ) -> Result<Vec<(Point, Point)>, HatchError> {
+    struct ProjectedEdge {
+        left: Point,
+        dx: f64,
+        dy: f64,
+        left_v: f64,
+        dv: f64,
+        min_v: f64,
+        max_v: f64,
+    }
+
     let Some((first, last)) = hatch_line_range(loops, angle_deg, spacing)? else {
         return Ok(Vec::new());
     };
     let angle = angle_deg.rem_euclid(360.0).to_radians();
     let direction = [angle.cos(), angle.sin()];
     let normal = [-direction[1], direction[0]];
+    let edge_count: usize = loops
+        .iter()
+        .filter(|polygon| polygon.len() >= 3)
+        .map(Vec::len)
+        .sum();
+    let mut edges = Vec::with_capacity(edge_count);
+    for polygon in loops.iter().filter(|polygon| polygon.len() >= 3) {
+        for edge_index in 0..polygon.len() {
+            let left = polygon[edge_index];
+            let right = polygon[(edge_index + 1) % polygon.len()];
+            let left_v = left[0] * normal[0] + left[1] * normal[1];
+            let right_v = right[0] * normal[0] + right[1] * normal[1];
+            if left_v != right_v {
+                edges.push(ProjectedEdge {
+                    left,
+                    dx: right[0] - left[0],
+                    dy: right[1] - left[1],
+                    left_v,
+                    dv: right_v - left_v,
+                    min_v: left_v.min(right_v),
+                    max_v: left_v.max(right_v),
+                });
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.min_v.total_cmp(&b.min_v));
     let mut output = Vec::new();
+    let mut intersections = Vec::new();
     for index in first..=last {
         let v = index as f64 * spacing;
-        let mut intersections = Vec::new();
-        for polygon in loops.iter().filter(|polygon| polygon.len() >= 3) {
-            for edge_index in 0..polygon.len() {
-                let left = polygon[edge_index];
-                let right = polygon[(edge_index + 1) % polygon.len()];
-                let left_v = left[0] * normal[0] + left[1] * normal[1];
-                let right_v = right[0] * normal[0] + right[1] * normal[1];
-                if (left_v <= v && right_v > v) || (right_v <= v && left_v > v) {
-                    let t = (v - left_v) / (right_v - left_v);
-                    let point = [
-                        left[0] + t * (right[0] - left[0]),
-                        left[1] + t * (right[1] - left[1]),
-                    ];
-                    intersections.push(point[0] * direction[0] + point[1] * direction[1]);
-                }
+        intersections.clear();
+        for edge in &edges {
+            if edge.min_v > v {
+                break;
+            }
+            if v < edge.max_v {
+                let t = (v - edge.left_v) / edge.dv;
+                let point = [edge.left[0] + t * edge.dx, edge.left[1] + t * edge.dy];
+                intersections.push(point[0] * direction[0] + point[1] * direction[1]);
             }
         }
         intersections.sort_by(f64::total_cmp);
@@ -1336,8 +1386,12 @@ pub struct BBox {
 
 impl BBox {
     pub fn from_points(points: &[Point]) -> Option<Self> {
-        let mut iter = points.iter();
-        let first = *iter.next()?;
+        Self::from_point_iter(points.iter().copied())
+    }
+
+    pub fn from_point_iter(points: impl IntoIterator<Item = Point>) -> Option<Self> {
+        let mut iter = points.into_iter();
+        let first = iter.next()?;
         if !point_is_finite(first) {
             return None;
         }
@@ -1347,7 +1401,7 @@ impl BBox {
             max: first,
         };
         for point in iter {
-            if !point_is_finite(*point) {
+            if !point_is_finite(point) {
                 return None;
             }
             bbox.min[0] = bbox.min[0].min(point[0]);
@@ -1377,12 +1431,102 @@ impl BBox {
     pub fn height(&self) -> f64 {
         self.max[1] - self.min[1]
     }
+
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: [self.min[0].min(other.min[0]), self.min[1].min(other.min[1])],
+            max: [self.max[0].max(other.max[0]), self.max[1].max(other.max[1])],
+        }
+    }
+}
+
+#[must_use]
+pub fn bbox_svg_view_box(bbox: BBox) -> (f64, f64, f64, f64) {
+    let largest = bbox.width().max(bbox.height());
+    let padding = 100.0_f64.max(largest * 0.05);
+    (
+        bbox.min[0] - padding,
+        -bbox.max[1] - padding,
+        bbox.width() + (padding * 2.0),
+        bbox.height() + (padding * 2.0),
+    )
+}
+
+#[must_use]
+pub fn rotate_point_deg(point: Point, origin: Point, rotation_deg: f64) -> Point {
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let dx = point[0] - origin[0];
+    let dy = point[1] - origin[1];
+    [
+        origin[0] + (dx * cos) - (dy * sin),
+        origin[1] + (dx * sin) + (dy * cos),
+    ]
 }
 
 pub fn entity_bbox(entity: &Entity) -> Option<BBox> {
     match entity {
-        Entity::Line { p1, p2, .. } | Entity::Dimension { p1, p2, .. } => {
-            BBox::from_points(&[*p1, *p2])
+        Entity::Line { p1, p2, .. } => BBox::from_points(&[*p1, *p2]),
+        Entity::Dimension {
+            measurement,
+            p1,
+            p2,
+            offset,
+            ..
+        } => {
+            if !offset.is_finite() {
+                return None;
+            }
+            let mut points = vec![*p1, *p2];
+            if measurement.is_none() {
+                if let Some((d1, d2)) = dimension_offset_segment(*p1, *p2, *offset) {
+                    points.extend_from_slice(&[d1, d2]);
+                }
+            } else if let Some(measurement) = measurement.as_deref() {
+                match measurement {
+                    DimensionMeasurement::Aligned { first, second }
+                    | DimensionMeasurement::Horizontal { first, second }
+                    | DimensionMeasurement::Vertical { first, second }
+                    | DimensionMeasurement::Radius {
+                        center: first,
+                        rim: second,
+                    }
+                    | DimensionMeasurement::Diameter {
+                        center: first,
+                        rim: second,
+                    } => {
+                        for anchor in [first, second] {
+                            if let DimensionAnchor::Fixed { point } = anchor {
+                                points.push(*point);
+                            }
+                        }
+                    }
+                    DimensionMeasurement::Angle {
+                        vertex,
+                        first,
+                        second,
+                    } => {
+                        for anchor in [vertex, first, second] {
+                            if let DimensionAnchor::Fixed { point } = anchor {
+                                points.push(*point);
+                            }
+                        }
+                    }
+                    DimensionMeasurement::AngleLines {
+                        first_start,
+                        first_end,
+                        second_start,
+                        second_end,
+                    } => {
+                        for anchor in [first_start, first_end, second_start, second_end] {
+                            if let DimensionAnchor::Fixed { point } = anchor {
+                                points.push(*point);
+                            }
+                        }
+                    }
+                }
+            }
+            BBox::from_points(&points)
         }
         Entity::Polyline { points, .. } => BBox::from_points(points),
         Entity::Arc {
@@ -1417,15 +1561,33 @@ pub fn entity_bbox(entity: &Entity) -> Option<BBox> {
             rotation_deg,
             start_deg,
             end_deg,
+            solid_param,
             ..
-        } => ellipse_bbox(
-            *center,
-            radius.abs(),
-            radius.abs() * flatness.abs(),
-            *rotation_deg,
-            *start_deg,
-            *end_deg,
-        ),
+        } => {
+            let rx = radius.abs();
+            let ry = rx * flatness.abs();
+            let outer = ellipse_bbox(*center, rx, ry, *rotation_deg, *start_deg, *end_deg)?;
+            if !solid_param.is_finite() {
+                return None;
+            }
+            let full = (*end_deg - *start_deg).abs() >= 360.0 - 1e-9;
+            if full {
+                Some(outer)
+            } else if *solid_param > 0.0 && *solid_param < rx {
+                let inner_ry = ry * (*solid_param / rx);
+                let inner = ellipse_bbox(
+                    *center,
+                    *solid_param,
+                    inner_ry,
+                    *rotation_deg,
+                    *start_deg,
+                    *end_deg,
+                )?;
+                Some(outer.union(inner))
+            } else {
+                Some(outer.union(BBox::from_points(&[*center])?))
+            }
+        }
         Entity::Text { at, .. } => BBox::from_points(&[*at]),
         Entity::Point { at, scale, .. } => {
             let radius = 2.5 * scale.abs();
@@ -1441,13 +1603,11 @@ pub fn entity_bbox(entity: &Entity) -> Option<BBox> {
                 [at[0] + radius, at[1] + radius],
             ])
         }
-        Entity::Hatch { loops, .. } => {
-            let points = loops
+        Entity::Hatch { loops, .. } => BBox::from_point_iter(
+            loops
                 .iter()
-                .flat_map(|loop_points| loop_points.iter().copied())
-                .collect::<Vec<_>>();
-            BBox::from_points(&points)
-        }
+                .flat_map(|loop_points| loop_points.iter().copied()),
+        ),
     }
 }
 

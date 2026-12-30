@@ -4,7 +4,8 @@
 //! review artifacts. It does not mutate either project.
 
 use cad_model::{
-    BBox, Entity, EntityRecord, Point, ProjectSource, TextAlign, TextStyleDef, entity_bbox,
+    BBox, Entity, EntityRecord, Point, ProjectEntityIndex, ProjectSource, TextAlign, TextStyleDef,
+    entity_bbox,
 };
 use rstar::{AABB, RTree};
 use serde::{Deserialize, Serialize};
@@ -128,8 +129,11 @@ pub fn diff_selected_drawing(
 ) -> DiffReport {
     let mut changes = Vec::new();
     let mut warnings = Vec::new();
-    let base_blocks = block_visual_signatures(base);
-    let head_blocks = block_visual_signatures(head);
+    let base_index = ProjectEntityIndex::new(base);
+    let head_index = ProjectEntityIndex::new(head);
+    let rules_identical = base.layers == head.layers && base.styles == head.styles;
+    let base_blocks = block_visual_signatures(base, &base_index);
+    let head_blocks = block_visual_signatures(head, &head_index);
 
     let base_drawings = drawings_by_name(base);
     let head_drawings = drawings_by_name(head);
@@ -143,6 +147,7 @@ pub fn diff_selected_drawing(
         .into_iter()
         .filter(|name| drawing.is_none_or(|selected| selected == name))
     {
+        let paper_bounds = active_paper_bbox(head, &drawing_name);
         let base_entities = base_drawings
             .get(&drawing_name)
             .map_or_else(BTreeMap::new, |records| entities_by_id(records));
@@ -164,7 +169,7 @@ pub fn diff_selected_drawing(
                         kind: ChangeKind::Added,
                         reasons: Vec::new(),
                     });
-                    push_head_warnings(head, &drawing_name, head_record, &mut warnings);
+                    push_head_warnings(paper_bounds, &drawing_name, head_record, &mut warnings);
                 }
                 (Some(_base_record), None) => {
                     changes.push(DiffChange {
@@ -175,8 +180,13 @@ pub fn diff_selected_drawing(
                     });
                 }
                 (Some(base_record), Some(head_record)) => {
-                    let mut reasons =
-                        change_reasons(base, head, &base_record.entity, &head_record.entity);
+                    let mut reasons = change_reasons(
+                        (base, &base_index),
+                        (head, &head_index),
+                        rules_identical,
+                        &base_record.entity,
+                        &head_record.entity,
+                    );
                     if let (
                         Entity::BlockRef { block: before, .. },
                         Entity::BlockRef { block: after, .. },
@@ -207,14 +217,19 @@ pub fn diff_selected_drawing(
                             message: "line width changed".to_owned(),
                         });
                     }
-                    push_head_warnings(head, &drawing_name, head_record, &mut warnings);
+                    push_head_warnings(paper_bounds, &drawing_name, head_record, &mut warnings);
                 }
                 (None, None) => {}
             }
         }
 
         if let Some(records) = head_drawings.get(&drawing_name) {
-            warnings.extend(text_overlap_warnings(head, &drawing_name, records));
+            warnings.extend(text_overlap_warnings(
+                head,
+                &head_index,
+                &drawing_name,
+                records,
+            ));
         }
     }
 
@@ -317,42 +332,26 @@ fn viewport_render_signatures(
     selected: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut signatures = BTreeMap::new();
-    if !project
+    for drawing in project
         .drawings
         .iter()
         .filter(|drawing| selected.is_none_or(|name| name == drawing.name))
-        .any(|drawing| {
-            drawing
-                .layouts
-                .layouts
-                .values()
-                .any(|layout| !layout.viewports.is_empty())
-        })
-    {
-        return signatures;
-    }
-    let mut candidate = project.clone();
-    for (index, drawing) in project
-        .drawings
-        .iter()
-        .enumerate()
-        .filter(|(_, drawing)| selected.is_none_or(|name| name == drawing.name))
     {
         for (name, layout) in &drawing.layouts.layouts {
             if layout.viewports.is_empty() {
                 continue;
             }
-            candidate.drawings[index].layouts.active_layout = name.clone();
-            let value = match cad_render_svg::render_drawing_svg(&candidate, &drawing.name) {
-                Ok(svg) => format!("svg:{svg}"),
-                Err(error) => format!("error:{error}"),
-            };
+            let value =
+                match cad_render_svg::render_drawing_layout_svg(project, &drawing.name, Some(name))
+                {
+                    Ok(svg) => format!("svg:{svg}"),
+                    Err(error) => format!("error:{error}"),
+                };
             signatures.insert(
                 format!("{}/{name}", drawing.name),
                 blake3::hash(value.as_bytes()).to_hex().to_string(),
             );
         }
-        candidate.drawings[index].layouts.active_layout = drawing.layouts.active_layout.clone();
     }
     signatures
 }
@@ -467,6 +466,8 @@ pub fn diff_projects_svg(base: &ProjectSource, head: &ProjectSource) -> String {
 }
 
 pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &DiffReport) -> String {
+    let base_index = ProjectEntityIndex::new(base);
+    let head_index = ProjectEntityIndex::new(head);
     let base_drawings = drawings_by_name(base)
         .into_iter()
         .map(|(name, records)| (name, entities_by_id(records)))
@@ -477,6 +478,12 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
         .collect::<BTreeMap<_, _>>();
     let mut root = Group::new().set("id", "semantic-diff");
     let mut view_bbox: Option<BBox> = None;
+    let mut extend_view = |next: Option<BBox>| {
+        view_bbox = match (view_bbox, next) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
+        };
+    };
 
     for change in &report.changes {
         match change.kind {
@@ -485,9 +492,16 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
                     .get(&change.drawing)
                     .and_then(|records| records.get(&change.entity_id).copied())
                 {
-                    view_bbox = merge_view_bbox(view_bbox, visual_bbox(head, record));
+                    let bbox = visual_bbox(head, &head_index, record);
+                    extend_view(bbox);
                     root = root.add(render_overlay_entity(
-                        head, record, "#00AA00", 0.95, "added",
+                        head,
+                        &head_index,
+                        record,
+                        bbox,
+                        "#00AA00",
+                        0.95,
+                        "added",
                     ));
                 }
             }
@@ -496,9 +510,16 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
                     .get(&change.drawing)
                     .and_then(|records| records.get(&change.entity_id).copied())
                 {
-                    view_bbox = merge_view_bbox(view_bbox, visual_bbox(base, record));
+                    let bbox = visual_bbox(base, &base_index, record);
+                    extend_view(bbox);
                     root = root.add(render_overlay_entity(
-                        base, record, "#DD2222", 0.95, "removed",
+                        base,
+                        &base_index,
+                        record,
+                        bbox,
+                        "#DD2222",
+                        0.95,
+                        "removed",
                     ));
                 }
             }
@@ -507,10 +528,13 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
                     .get(&change.drawing)
                     .and_then(|records| records.get(&change.entity_id).copied())
                 {
-                    view_bbox = merge_view_bbox(view_bbox, visual_bbox(base, record));
+                    let bbox = visual_bbox(base, &base_index, record);
+                    extend_view(bbox);
                     root = root.add(render_overlay_entity(
                         base,
+                        &base_index,
                         record,
+                        bbox,
                         "#DD2222",
                         0.45,
                         "modified-base",
@@ -520,9 +544,16 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
                     .get(&change.drawing)
                     .and_then(|records| records.get(&change.entity_id).copied())
                 {
-                    view_bbox = merge_view_bbox(view_bbox, visual_bbox(head, record));
+                    let bbox = visual_bbox(head, &head_index, record);
+                    extend_view(bbox);
                     root = root.add(render_overlay_entity(
-                        head, record, "#D6B300", 0.95, "modified",
+                        head,
+                        &head_index,
+                        record,
+                        bbox,
+                        "#D6B300",
+                        0.95,
+                        "modified",
                     ));
                 }
             }
@@ -531,10 +562,13 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
                     .get(&change.drawing)
                     .and_then(|records| records.get(&change.entity_id).copied())
                 {
-                    view_bbox = merge_view_bbox(view_bbox, visual_bbox(head, record));
+                    let bbox = visual_bbox(head, &head_index, record);
+                    extend_view(bbox);
                     root = root.add(render_overlay_entity(
                         head,
+                        &head_index,
                         record,
+                        bbox,
                         "#999999",
                         0.25,
                         "unchanged",
@@ -544,7 +578,7 @@ pub fn render_diff_svg(base: &ProjectSource, head: &ProjectSource, report: &Diff
         }
     }
 
-    let view_box = view_bbox.map_or((-100.0, -100.0, 200.0, 200.0), bbox_view_box);
+    let view_box = view_bbox.map_or((-100.0, -100.0, 200.0, 200.0), cad_model::bbox_svg_view_box);
     Document::new()
         .set("viewBox", view_box)
         .set("width", "100%")
@@ -563,9 +597,13 @@ fn drawings_by_name(project: &ProjectSource) -> BTreeMap<String, &[EntityRecord]
         .collect()
 }
 
-fn block_visual_signatures(project: &ProjectSource) -> BTreeMap<String, String> {
+fn block_visual_signatures(
+    project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
+) -> BTreeMap<String, String> {
     fn signature(
         project: &ProjectSource,
+        entity_index: &ProjectEntityIndex<'_>,
         name: &str,
         visiting: &mut BTreeSet<String>,
         cache: &mut BTreeMap<String, String>,
@@ -587,13 +625,19 @@ fn block_visual_signatures(project: &ProjectSource) -> BTreeMap<String, String> 
                     hash.update(
                         format!(
                             "{:?}",
-                            cad_model::dimension_primitives(project, &record.entity)
+                            cad_model::dimension_primitives_with_index(
+                                project,
+                                entity_index,
+                                &record.entity
+                            )
                         )
                         .as_bytes(),
                     );
                 }
                 if let Entity::BlockRef { block, .. } = &record.entity {
-                    hash.update(signature(project, block, visiting, cache).as_bytes());
+                    hash.update(
+                        signature(project, entity_index, block, visiting, cache).as_bytes(),
+                    );
                 }
             }
         } else {
@@ -606,7 +650,13 @@ fn block_visual_signatures(project: &ProjectSource) -> BTreeMap<String, String> 
     }
     let mut cache = BTreeMap::new();
     for name in project.blocks.keys() {
-        signature(project, name, &mut BTreeSet::new(), &mut cache);
+        signature(
+            project,
+            entity_index,
+            name,
+            &mut BTreeSet::new(),
+            &mut cache,
+        );
     }
     cache
 }
@@ -619,21 +669,23 @@ fn entities_by_id(records: &[EntityRecord]) -> BTreeMap<String, &EntityRecord> {
 }
 
 fn change_reasons(
-    base_project: &ProjectSource,
-    head_project: &ProjectSource,
+    (base_project, base_index): (&ProjectSource, &ProjectEntityIndex<'_>),
+    (head_project, head_index): (&ProjectSource, &ProjectEntityIndex<'_>),
+    rules_identical: bool,
     base: &Entity,
     head: &Entity,
 ) -> Vec<ChangeReason> {
     let mut reasons = BTreeSet::new();
 
-    if entity_geometry_signature(base) != entity_geometry_signature(head) {
+    let geometry_changed = entity_geometry_signature(base) != entity_geometry_signature(head);
+    if geometry_changed {
         reasons.insert(ChangeReason::GeometryChanged);
     }
     if matches!(
         (base, head),
         (Entity::Dimension { .. }, Entity::Dimension { .. })
-    ) && cad_model::dimension_primitives(base_project, base)
-        != cad_model::dimension_primitives(head_project, head)
+    ) && cad_model::dimension_primitives_with_index(base_project, base_index, base)
+        != cad_model::dimension_primitives_with_index(head_project, head_index, head)
     {
         reasons.insert(ChangeReason::GeometryChanged);
         if base == head {
@@ -646,28 +698,32 @@ fn change_reasons(
         {
             reasons.insert(ChangeReason::BlockChanged);
         }
-        (Entity::Hatch { .. }, Entity::Hatch { .. })
-            if entity_geometry_signature(base) != entity_geometry_signature(head) =>
-        {
+        (Entity::Hatch { .. }, Entity::Hatch { .. }) if geometry_changed => {
             reasons.insert(ChangeReason::HatchChanged);
         }
         _ => {}
     }
-    if base.layer() != head.layer() {
+    let same_layer = base.layer() == head.layer();
+    if !same_layer {
         reasons.insert(ChangeReason::LayerChanged);
     }
-    if entity_style_signature(base) != entity_style_signature(head) {
+    let same_style_ref = entity_style_signature(base) == entity_style_signature(head);
+    if !same_style_ref {
         reasons.insert(ChangeReason::StyleChanged);
     }
-    if resolved_style_signature(base_project, base) != resolved_style_signature(head_project, head)
-    {
-        reasons.insert(ChangeReason::StyleChanged);
+    let same_kind = std::mem::discriminant(base) == std::mem::discriminant(head);
+    if !(rules_identical && same_layer && same_style_ref && same_kind) {
+        if resolved_style_signature(base_project, base)
+            != resolved_style_signature(head_project, head)
+        {
+            reasons.insert(ChangeReason::StyleChanged);
+        }
+        if line_width(base_project, base) != line_width(head_project, head) {
+            reasons.insert(ChangeReason::LineWidthChanged);
+        }
     }
     if entity_text_signature(base) != entity_text_signature(head) {
         reasons.insert(ChangeReason::TextChanged);
-    }
-    if line_width(base_project, base) != line_width(head_project, head) {
-        reasons.insert(ChangeReason::LineWidthChanged);
     }
 
     reasons.into_iter().collect()
@@ -827,13 +883,32 @@ fn line_width(project: &ProjectSource, entity: &Entity) -> Option<String> {
         .map(cad_model::format_decimal_mm)
 }
 
+fn active_paper_bbox(project: &ProjectSource, drawing_name: &str) -> Option<BBox> {
+    let drawing = project.drawings.iter().find(|d| d.name == drawing_name)?;
+    let layout = drawing.layouts.active()?;
+    let (paper_width, paper_height) = cad_model::layout_paper_size_mm(layout)?;
+    let scale = cad_model::parse_layout_scale(&layout.scale)?;
+    Some(BBox {
+        min: layout.origin,
+        max: [
+            layout.origin[0] + paper_width * scale,
+            layout.origin[1] + paper_height * scale,
+        ],
+    })
+}
+
 fn push_head_warnings(
-    project: &ProjectSource,
+    paper_bounds: Option<BBox>,
     drawing_name: &str,
     record: &EntityRecord,
     warnings: &mut Vec<DiffWarning>,
 ) {
-    if is_outside_paper(project, drawing_name, &record.entity) {
+    if let (Some(paper), Some(bbox)) = (paper_bounds, entity_bbox(&record.entity))
+        && (bbox.min[0] < paper.min[0]
+            || bbox.min[1] < paper.min[1]
+            || bbox.max[0] > paper.max[0]
+            || bbox.max[1] > paper.max[1])
+    {
         warnings.push(DiffWarning {
             kind: WarningKind::OutsidePaper,
             entity_ids: vec![record.entity.id().as_str().to_owned()],
@@ -843,55 +918,22 @@ fn push_head_warnings(
     }
 }
 
-fn is_outside_paper(project: &ProjectSource, drawing_name: &str, entity: &Entity) -> bool {
-    let Some(drawing) = project
-        .drawings
-        .iter()
-        .find(|drawing| drawing.name == drawing_name)
-    else {
-        return false;
-    };
-    let Some(bbox) = entity_bbox(entity) else {
-        return false;
-    };
-    let Some(layout) = drawing.layouts.active() else {
-        return false;
-    };
-    let Some((paper_width, paper_height)) = paper_model_size(layout) else {
-        return false;
-    };
-    bbox.min[0] < layout.origin[0]
-        || bbox.min[1] < layout.origin[1]
-        || bbox.max[0] > layout.origin[0] + paper_width
-        || bbox.max[1] > layout.origin[1] + paper_height
-}
-
-fn paper_model_size(layout: &cad_model::LayoutConfig) -> Option<(f64, f64)> {
-    let (paper_width, paper_height) = match layout.paper.as_str() {
-        "A0" => (841.0, 1189.0),
-        "A1" => (594.0, 841.0),
-        "A2" => (420.0, 594.0),
-        "A3" => (297.0, 420.0),
-        "A4" => (210.0, 297.0),
-        _ => return None,
-    };
-    let (paper_width, paper_height) = match layout.orientation {
-        cad_model::SheetOrientation::Portrait => (paper_width, paper_height),
-        cad_model::SheetOrientation::Landscape => (paper_height, paper_width),
-    };
-    cad_model::parse_layout_scale(&layout.scale)
-        .map(|scale| (paper_width * scale, paper_height * scale))
-}
-
 fn text_overlap_warnings(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     drawing_name: &str,
     records: &[EntityRecord],
 ) -> Vec<DiffWarning> {
     let texts = records
         .iter()
-        .filter(|record| entity_is_effectively_visible(project, &record.entity))
-        .filter_map(|record| text_bbox(project, record).map(|bbox| (record, bbox)))
+        .filter(|record| {
+            matches!(record.entity, Entity::Text { .. })
+                && entity_is_effectively_visible(project, &record.entity)
+        })
+        .filter_map(|record| {
+            cad_render_svg::render_entity_bbox_with_index(project, entity_index, &record.entity)
+                .map(|bbox| (record, bbox))
+        })
         .collect::<Vec<_>>();
     let mut warnings = Vec::new();
     let bounds = texts
@@ -948,44 +990,11 @@ fn entity_is_effectively_visible(project: &ProjectSource, entity: &Entity) -> bo
             .is_none_or(|group| group.visible)
 }
 
-fn text_bbox(project: &ProjectSource, record: &EntityRecord) -> Option<BBox> {
-    match &record.entity {
-        Entity::Text {
-            style,
-            at,
-            rotation_deg,
-            mirror_y,
-            writing_mode,
-            value,
-            ..
-        } => project
-            .styles
-            .text_styles
-            .get(style)
-            .and_then(|text_style| {
-                if *writing_mode == cad_model::TextWritingMode::VerticalUpright {
-                    return cad_model::upright_text_bbox(
-                        *at,
-                        *rotation_deg,
-                        *mirror_y,
-                        value,
-                        text_style,
-                    );
-                }
-                text_bbox_for_style(
-                    at,
-                    *rotation_deg,
-                    *mirror_y,
-                    value,
-                    text_style,
-                    text_anchor(&text_style.align),
-                )
-            }),
-        _ => None,
-    }
-}
-
-fn visual_bbox(project: &ProjectSource, record: &EntityRecord) -> Option<BBox> {
+fn visual_bbox(
+    project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
+    record: &EntityRecord,
+) -> Option<BBox> {
     if matches!(
         record.entity,
         Entity::BlockRef { .. }
@@ -994,80 +1003,14 @@ fn visual_bbox(project: &ProjectSource, record: &EntityRecord) -> Option<BBox> {
                 ..
             }
     ) {
-        return cad_render_svg::render_entity_bbox(project, &record.entity);
+        return cad_render_svg::render_entity_bbox_with_index(
+            project,
+            entity_index,
+            &record.entity,
+        );
     }
-    match &record.entity {
-        Entity::Text { .. } => text_bbox(project, record).or_else(|| entity_bbox(&record.entity)),
-        Entity::Dimension { .. } => {
-            dimension_bbox(project, &record.entity).or_else(|| entity_bbox(&record.entity))
-        }
-        _ => entity_bbox(&record.entity),
-    }
-}
-
-fn dimension_bbox(project: &ProjectSource, entity: &Entity) -> Option<BBox> {
-    let Entity::Dimension {
-        style,
-        p1,
-        p2,
-        offset,
-        text_rotation_deg,
-        text_mirror_y,
-        value,
-        ..
-    } = entity
-    else {
-        return None;
-    };
-    let dimension_style = project.styles.dimension_styles.get(style)?;
-    let text_style = project
-        .styles
-        .text_styles
-        .get(&dimension_style.text_style)?;
-    let (d1, d2) = cad_model::dimension_offset_segment(*p1, *p2, *offset)?;
-    let label = dimension_label(p1, p2, value);
-    let line_bbox = BBox::from_points(&[*p1, *p2, d1, d2])?;
-    let text_bbox = text_bbox_for_style(
-        &[(d1[0] + d2[0]) / 2.0, (d1[1] + d2[1]) / 2.0],
-        *text_rotation_deg,
-        *text_mirror_y,
-        &label,
-        text_style,
-        "middle",
-    )?;
-    Some(union_bbox(line_bbox, text_bbox))
-}
-
-fn text_bbox_for_style(
-    at: &Point,
-    rotation_deg: f64,
-    mirror_y: bool,
-    value: &str,
-    style: &TextStyleDef,
-    anchor: &str,
-) -> Option<BBox> {
-    let width = text_length(value, style);
-    let height = style.height.max(0.0);
-    if !at[0].is_finite()
-        || !at[1].is_finite()
-        || !rotation_deg.is_finite()
-        || !width.is_finite()
-        || !height.is_finite()
-    {
-        return None;
-    }
-    let x0 = match anchor {
-        "middle" => at[0] - (width / 2.0),
-        "end" => at[0] - width,
-        _ => at[0],
-    };
-    let (y0, y1) = if mirror_y {
-        (at[1] - height, at[1])
-    } else {
-        (at[1], at[1] + height)
-    };
-    let corners = [[x0, y0], [x0 + width, y0], [x0, y1], [x0 + width, y1]];
-    BBox::from_points(&corners.map(|point| rotate_point(point, *at, rotation_deg)))
+    cad_render_svg::render_entity_bbox_with_index(project, entity_index, &record.entity)
+        .or_else(|| entity_bbox(&record.entity))
 }
 
 fn bboxes_overlap(left: BBox, right: BBox) -> bool {
@@ -1077,48 +1020,33 @@ fn bboxes_overlap(left: BBox, right: BBox) -> bool {
         && left.max[1] >= right.min[1]
 }
 
-fn merge_view_bbox(left: Option<BBox>, right: Option<BBox>) -> Option<BBox> {
-    match (left, right) {
-        (None, None) => None,
-        (Some(bbox), None) | (None, Some(bbox)) => Some(bbox),
-        (Some(left), Some(right)) => Some(BBox {
-            min: [left.min[0].min(right.min[0]), left.min[1].min(right.min[1])],
-            max: [left.max[0].max(right.max[0]), left.max[1].max(right.max[1])],
-        }),
-    }
-}
-
-fn union_bbox(left: BBox, right: BBox) -> BBox {
-    BBox {
-        min: [left.min[0].min(right.min[0]), left.min[1].min(right.min[1])],
-        max: [left.max[0].max(right.max[0]), left.max[1].max(right.max[1])],
-    }
-}
-
-fn bbox_view_box(bbox: BBox) -> (f64, f64, f64, f64) {
-    let largest = bbox.width().max(bbox.height());
-    let padding = 100.0_f64.max(largest * 0.05);
-    (
-        bbox.min[0] - padding,
-        -bbox.max[1] - padding,
-        bbox.width() + (padding * 2.0),
-        bbox.height() + (padding * 2.0),
-    )
-}
-
 fn render_overlay_entity(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     record: &EntityRecord,
+    precomputed_bbox: Option<BBox>,
     color: &str,
     opacity: f64,
     class_name: &str,
 ) -> Group {
-    render_overlay_entity_with_depth(project, record, color, opacity, class_name, 0)
+    render_overlay_entity_with_depth(
+        project,
+        entity_index,
+        record,
+        precomputed_bbox,
+        color,
+        opacity,
+        class_name,
+        0,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_overlay_entity_with_depth(
     project: &ProjectSource,
+    entity_index: &ProjectEntityIndex<'_>,
     record: &EntityRecord,
+    precomputed_bbox: Option<BBox>,
     color: &str,
     opacity: f64,
     class_name: &str,
@@ -1144,7 +1072,7 @@ fn render_overlay_entity_with_depth(
     if !layer_visible {
         group = group.set("style", "display:none");
     }
-    if let Some(bbox) = visual_bbox(project, record) {
+    if let Some(bbox) = precomputed_bbox.or_else(|| visual_bbox(project, entity_index, record)) {
         group = group.set("data-bbox", bbox_attr(bbox));
     }
 
@@ -1283,14 +1211,18 @@ fn render_overlay_entity_with_depth(
             measurement: Some(_),
             ..
         } => {
-            if let Ok(primitives) = cad_model::dimension_primitives(project, &record.entity) {
+            if let Ok(primitives) =
+                cad_model::dimension_primitives_with_index(project, entity_index, &record.entity)
+            {
                 for entity in primitives {
                     group = group.add(render_overlay_entity_with_depth(
                         project,
+                        entity_index,
                         &EntityRecord {
                             line: record.line,
                             entity,
                         },
+                        None,
                         color,
                         1.0,
                         class_name,
@@ -1432,7 +1364,9 @@ fn render_overlay_entity_with_depth(
                 for child in &definition.entities {
                     contents = contents.add(render_overlay_entity_with_depth(
                         project,
+                        entity_index,
                         child,
+                        None,
                         color,
                         1.0,
                         class_name,
@@ -1522,7 +1456,7 @@ fn text_node(
         .set("stroke", "none")
         .set("font-family", style.font_family.clone())
         .set("font-size", style.height)
-        .set("textLength", text_length(value, style))
+        .set("textLength", cad_model::text_cell_length(value, style))
         .set("lengthAdjust", "spacingAndGlyphs")
         .set("text-anchor", anchor)
         .set(
@@ -1530,11 +1464,6 @@ fn text_node(
             text_transform_attr(rotation_deg, mirror_y, *at),
         )
         .add(svg::node::Text::new(value.to_owned()))
-}
-
-fn text_length(value: &str, style: &TextStyleDef) -> f64 {
-    let count = value.chars().count();
-    ((count as f64) * style.width + (count.saturating_sub(1) as f64) * style.spacing).max(0.0)
 }
 
 fn text_anchor(align: &TextAlign) -> &'static str {
@@ -1573,18 +1502,6 @@ fn text_transform_attr(rotation_deg: f64, mirror_y: bool, at: Point) -> String {
     let e = normalize_zero(anchor[0] - (a * anchor[0] + c * anchor[1]));
     let f = normalize_zero(anchor[1] - (b * anchor[0] + d * anchor[1]));
     format!("matrix({a} {b} {c} {d} {e} {f})")
-}
-
-fn rotate_point(point: Point, origin: Point, rotation_deg: f64) -> Point {
-    let rad = rotation_deg.to_radians();
-    let cos = rad.cos();
-    let sin = rad.sin();
-    let dx = point[0] - origin[0];
-    let dy = point[1] - origin[1];
-    [
-        origin[0] + (dx * cos) - (dy * sin),
-        origin[1] + (dx * sin) + (dy * cos),
-    ]
 }
 
 fn path_from_points(points: &[Point], close: bool) -> Path {

@@ -9,7 +9,7 @@ pub enum CommentVersionError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommentBinding {
     pub schema_version: String,
     pub drawing: String,
