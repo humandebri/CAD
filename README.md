@@ -39,7 +39,9 @@ Jw_cad 風の 2D 建築作図を、**人間と AI エージェントの双方が
 
 ## クイックスタート（目的別 3 ルート）
 
-**前提環境**: Rust `1.97.1` 以上（CLI・検査・描画のみなら Rust だけで動作します）。ビューア・デスクトップアプリを使う場合は Node.js `24` + `pnpm 11` を用意し、初回に `scripts/ci-bootstrap.sh` を 1 回実行してください。
+**前提環境**: Rust `1.97.1` 以上（CLI・検査・描画のみなら Rust だけで動作します）。ビューア・デスクトップアプリを使う場合は Node.js `24.22.1` 以上の 24 系 + `pnpm 11` を用意し、初回に `scripts/ci-bootstrap.sh` を 1 回実行してください。
+
+DXF の読み書きには、日時処理を `time` に移行した [dxf-rs の開発元コミット](https://github.com/ixmilia/dxf-rs/commit/b5babf8612cdbf5c840385dddb31355a46421d36) を固定して使っています。初回ビルド時は GitHub への接続が必要です。
 
 ### 1. まずサンプルを検査・表示してみる（最短・無編集）
 
@@ -58,6 +60,8 @@ cargo run -p cad-cli -- export-pdf examples/house-small --drawing plan_1f --out 
 pnpm --dir apps/viewer dev           # ブラウザビューア (http://127.0.0.1:5173/)
 pnpm --dir apps/viewer desktop:dev   # Tauri デスクトップアプリ（macOS・HTTP サーバ不要）
 ```
+
+投影・日影・天空率を使わない場合は、起動またはビルド時に `VITE_CAD_MASSING=0` を指定すると作図ツールの一覧からこの3項目を隠せます。例として `VITE_CAD_MASSING=0 pnpm --dir apps/viewer desktop:dev` で起動できます。既定ではすべて表示され、CLI の計算機能は設定にかかわらず利用できます。
 
 ### 3. CLI・AI で正本を直接編集し、意味差分を比較する
 
@@ -148,7 +152,9 @@ scripts/             # セットアップ・ローカル CI ゲート・スキ�
 scripts/ci-local.sh
 ```
 
-個別の検証コマンド:
+macOS で PDF の画像比較を実行するには、Poppler の `pdftoppm` が必要です（`brew install poppler`）。画面の追加検査に使う vlmkit は通常の依存から外しています。必要なときだけ `apps/viewer` で `pnpm dlx @mizchi/vlmkit@0.23.0 --help` を実行してください。
+
+以下のコマンドで個別に検証できます。Rust の全テストとデスクトップ E2E はビルド先を共有するため、順番に実行してください。
 
 ```bash
 cargo fmt --all -- --check
@@ -156,6 +162,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo check -p cad-desktop --no-default-features
 cargo run -p cad-cli -- source-schema --out build/ci-source-schemas && uv run scripts/validate-source-schemas.py build/ci-source-schemas examples/direct-edit-guide
+cargo audit --deny warnings          # cargo-audit が必要
+pnpm --dir apps/viewer audit
 pnpm --dir apps/viewer typecheck
 pnpm --dir apps/viewer build
 pnpm --dir apps/viewer test:unit

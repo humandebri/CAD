@@ -22,12 +22,13 @@ const env = {
 
 function run(command, args) {
   const result = spawnSync(command, args, { cwd: viewerRoot, env, stdio: "inherit" });
+  if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited with ${result.status ?? 1}`);
 }
 
 let succeeded = false;
 try {
-  run("pnpm", ["exec", "tauri", "build", "--debug", "--no-bundle", "--features", "desktop-e2e", "--config", "src-tauri/tauri.e2e.conf.json"]);
+  run(resolve(viewerRoot, "node_modules/.bin/tauri"), ["build", "--debug", "--no-bundle", "--features", "desktop-e2e", "--config", "src-tauri/tauri.e2e.conf.json"]);
   for (const scenario of ["edits, comments, and observes", "persists a dimensioned room"]) {
     rmSync(projectPath, { recursive: true, force: true });
     cpSync(resolve(workspaceRoot, "examples/house-small"), projectPath, { recursive: true });
@@ -38,7 +39,7 @@ try {
       run("git", ["-C", projectPath, ...args]);
     }
     rmSync(pdfPath, { force: true });
-    run("pnpm", ["exec", "wdio", "run", "wdio.desktop.conf.mjs", "--mochaOpts.grep", scenario]);
+    run(resolve(viewerRoot, "node_modules/.bin/wdio"), ["run", "wdio.desktop.conf.mjs", "--mochaOpts.grep", scenario]);
   }
   succeeded = true;
 } finally {

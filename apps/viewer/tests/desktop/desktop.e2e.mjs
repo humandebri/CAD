@@ -98,7 +98,7 @@ describe("CAD Review desktop", () => {
     const properties = await $("section[aria-label='Entity properties']");
     await reveal(properties);
     await properties.waitForDisplayed();
-    const dx = await properties.$(".translate-controls input");
+    const dx = await properties.$(".translate-controls > label:first-of-type input");
     await dx.setValue("5");
     await activate(await properties.$("button=Move"));
     await browser.waitUntil(() => readFileSync(entitiesPath, "utf8") !== initialEntities, {
@@ -174,7 +174,7 @@ describe("CAD Review desktop", () => {
     const beforeBuilding = readFileSync(entitiesPath, "utf8");
     const beforeCount = beforeBuilding.trim().split("\n").filter(Boolean).length;
     await $("input[aria-label='Command or coordinate']").waitForEnabled({timeout: 10_000});
-    await activate(await $(".toolkit-panel summary"));
+    await activate(await $(".toolkit-panel > summary"));
     const workspaceBounds = await browser.execute(() => {
       const rect = selector => { const b = document.querySelector(selector).getBoundingClientRect(); return {x:b.x,y:b.y,width:b.width,height:b.height}; };
       return {viewport:innerWidth,page:document.documentElement.scrollWidth,inspector:rect(".detail-panel"),drawing:rect(".svg-surface > svg"),overlay:rect(".vertex-overlay")};
@@ -200,7 +200,7 @@ describe("CAD Review desktop", () => {
     await activate(await $("button=Apply building preview"));
     await browser.waitUntil(() => readFileSync(entitiesPath, "utf8").trim().split("\n").filter(Boolean).length === beforeCount + 2, {timeout:10_000});
     // A revision refresh remounts the panel; reopen it for read-only measurement.
-    await activate(await $(".toolkit-panel summary"));
+    await activate(await $(".toolkit-panel > summary"));
     await activate(await $(".toolkit-panel .toolkit-actions button:last-child"));
     await $("div[aria-label='Measured geometry']").waitForDisplayed({ timeout: 10_000 });
     assert.match(await $("div[aria-label='Measured geometry']").getText(), /Length:.* m/);
@@ -261,7 +261,7 @@ describe("CAD Review desktop", () => {
         });
       }
     });
-    const hideLayer = await $("button[aria-label^='Hide ']");
+    const hideLayer = await $$("button[aria-label^='Hide ']")[0];
     await hideLayer.waitForClickable();
     await activate(hideLayer);
     await browser.waitUntil(
@@ -307,8 +307,8 @@ describe("CAD Review desktop", () => {
     await browser.waitUntil(()=>readFileSync(projectSourcePath,"utf8")===projectSourceBefore,{timeout:15_000});
     await $("h1=house-small").waitForDisplayed({timeout:15_000});
     assert.equal(readFileSync(entitiesPath,"utf8"),mergeEntitiesBefore);
-    await activate(await $(".comment-select-button"));
-    await activate(await $(".clipboard-panel summary"));
+    await activate(await $$(".comment-select-button")[0]);
+    await activate(await $(".clipboard-panel > summary"));
     const clipboardSourceBefore = readFileSync(entitiesPath,"utf8");
     const clipboardIndexBefore = readFileSync(resolve(projectPath,".git/index"));
     await $("button=Copy selected to CAD clipboard").waitForEnabled({timeout:15_000});
@@ -360,8 +360,8 @@ describe("CAD Review desktop", () => {
     assert.equal(checked.status,"ok");
     for (const [path,bytes] of exchangeOriginal) assert.equal(readFileSync(path,"utf8"),bytes,"DXF import changed original project");
     await activate(await importDialog.$("button=Close"));
-    await $(".drawing-stage svg").waitForDisplayed();
-    await activate(await $(".clipboard-panel summary"));
+    await $(".svg-surface > svg").waitForDisplayed();
+    await activate(await $(".clipboard-panel > summary"));
     await $("section[aria-label='CAD clipboard contents']").waitForDisplayed({timeout:15_000});
     const importedDrawings=readdirSync(resolve(importedPath,"drawings"));
     assert.equal(importedDrawings.length,1);
@@ -389,7 +389,7 @@ describe("CAD Review desktop", () => {
     assert.equal(readFileSync(resolve(importedPath,"rules/styles.toml"),"utf8"),stylesBeforePaste);
     assert.equal(readFileSync(resolve(importedPath,"rules/layers.toml"),"utf8"),layersBeforePaste);
     for (const [path,bytes] of exchangeOriginal) assert.equal(readFileSync(path,"utf8"),bytes,"cross-project paste changed source project");
-    await activate(await $(".clipboard-panel summary"));
+    await activate(await $(".clipboard-panel > summary"));
     const jwsPath=`${pdfPath}.part.jws`;const jwsBytes=jwsLineFixture();writeFileSync(jwsPath,jwsBytes);
     await $("input[aria-label='JWS part file']").setValue(jwsPath);
     await $("input[aria-label='JWS coordinate scale']").setValue("100");
@@ -474,9 +474,9 @@ describe("CAD Review desktop", () => {
     await browser.waitUntil(async () => !(await $(".live-review-status.is-refreshing").isExisting()), { timeout: 15_000 });
     const initialIds = new Set(entities().map(entity => entity.id));
     await command("rectangle");
-    await $("input[aria-label='Width']").waitForExist({ timeout: 10_000 });
-    await $("input[aria-label='Width']").setValue("1000");
-    await $("input[aria-label='Height']").setValue("1000");
+    await $("section[aria-label='Drafting parameters'] input[aria-label='Width']").waitForExist({ timeout: 10_000 });
+    await $("section[aria-label='Drafting parameters'] input[aria-label='Width']").setValue("1000");
+    await $("section[aria-label='Drafting parameters'] input[aria-label='Height']").setValue("1000");
     await command("20000,20000");
     await activate(await (await $("section[aria-label='Drafting parameters']")).$("button=Apply"));
     await browser.waitUntil(async () => (await $("section[aria-label='Drafting parameters']").getText()).includes("Preview ready"), {timeout:15_000});
@@ -572,7 +572,7 @@ describe("CAD Review desktop", () => {
     await command("edit_block");
     dialog = await $("section[aria-label='Edit block contents']");
     await dialog.waitForDisplayed({ timeout: 10_000 });
-    await dialog.$(".translate-controls input").setValue("5");
+    await dialog.$(".translate-controls > label:first-of-type input").setValue("5");
     await activate(await dialog.$("button=Move"));
     assert.equal(readFileSync(blockPath, "utf8"), blockBefore, "block preview modified canonical source before Save");
     for (const type of ["circle", "text", "hatch"]) {
@@ -617,7 +617,7 @@ describe("CAD Review desktop", () => {
     await browser.execute(id => document.querySelector(`.drawing-stage [data-entity-id='${id}']`)
       .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })), vertical.id);
     await browser.waitUntil(() => browser.execute(ids => ids.every(id => document.querySelector(`.drawing-stage [data-entity-id='${id}'].is-selected`)), [horizontal.id, vertical.id]), {timeout:10_000});
-    await activate(await $(".toolkit-panel summary"));
+    await activate(await $(".toolkit-panel > summary"));
     await browser.execute(element => {element.value = "tangent_circle"; element.dispatchEvent(new Event("change", {bubbles:true}));}, await $("select[aria-label='Building tool']"));
     await $("input[aria-label='Near center x,y']").setValue("2000,100");
     await $("input[aria-label='Radius']").setValue("100");
@@ -684,7 +684,7 @@ describe("CAD Review desktop", () => {
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
     await activate(await $("button[aria-label='Undo']"));
     await browser.waitUntil(()=>source()===beforeWritingDirection,{timeout:15_000});
-    await activate(await $(".toolkit-panel summary"));
+    await activate(await $(".toolkit-panel > summary"));
     await browser.execute(element => {element.value="calculated_text"; element.dispatchEvent(new Event("change", {bubbles:true}));}, await $("select[aria-label='Building tool']"));
     await $("input[aria-label='Origin x,y']").setValue("25000,21000");
     await $("input[aria-label='Arithmetic expression']").setValue("1/(2-2)");

@@ -1,5 +1,15 @@
 import { expect, test } from "@playwright/test";
 
+test("basic tool list omits massing tools and keeps drafting available", async ({ page }) => {
+  test.skip(process.env.VITE_CAD_MASSING !== "0", "Only for the basic tool list");
+  await page.goto("/tests/fixtures/toolkit.html?massing");
+  const tool = page.getByRole("combobox", { name: "Building tool", exact: true });
+  await expect(tool.locator('option[value="door"]')).toHaveCount(1);
+  for (const name of ["massing_projection", "sun_shadow", "sky_view"]) {
+    await expect(tool.locator(`option[value="${name}"]`)).toHaveCount(0);
+  }
+});
+
 test("massing tools preserve explicit conditions, invalidate changed previews and save the last report", async ({ page }) => {
   await page.goto("/tests/fixtures/toolkit.html?massing");
   const tool=page.getByRole("combobox",{name:"Building tool",exact:true});

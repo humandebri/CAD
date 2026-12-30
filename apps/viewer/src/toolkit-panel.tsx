@@ -12,8 +12,13 @@ export type ToolkitMeasurement = {
   area_approximation_error_estimate_mm2: number;
   measurements: Array<{ entity_id: string; length_mm: number | null; area_mm2: number | null; warnings: string[] }>;
 };
-const tools = ["double_line", "centerline", "door", "sliding_door", "window", "ellipse", "cubic_bezier", "circle_tangents", "tangent_circle", "calculated_text", "massing_projection", "sun_shadow", "sky_view", "divide"] as const;
+const massingTools = ["massing_projection", "sun_shadow", "sky_view"] as const;
+const tools = ["double_line", "centerline", "door", "sliding_door", "window", "ellipse", "cubic_bezier", "circle_tangents", "tangent_circle", "calculated_text", ...massingTools, "divide"] as const;
 type Tool = typeof tools[number];
+const isMassingTool = (tool: Tool) => massingTools.some(value => value === tool);
+const visibleTools = import.meta.env.VITE_CAD_MASSING === "0"
+  ? tools.filter(tool => !isMassingTool(tool))
+  : tools;
 export type ToolkitValues = { tool: Tool; p1: string; p2: string; p3: string; p4: string; width: string; height: string; angle: string; swing: string; count: string; tolerance: string; pen: string; expression: string; precision: string; prefix: string; suffix: string; style: string; massingHeight:string;observerZ:string;skySamples:string };
 const initial: ToolkitValues = { tool: "double_line", p1: "0,0", p2: "1000,0", p3: "1000,1000", p4: "2000,1000", width: "100", height: "100", angle: "0", swing: "90", count: "2", tolerance: "0.1", pen: "", expression:"1000/3", precision:"2", prefix:"", suffix:" mm", style:"",massingHeight:"3000",observerZ:"0",skySamples:"180" };
 
@@ -29,7 +34,7 @@ export function buildToolkitGeometry(values: ToolkitValues, selected: string[], 
     return value;
   };
   const type = values.tool;
-  if (["massing_projection","sun_shadow","sky_view"].includes(type)) {
+  if (isMassingTool(type)) {
     if(!selected.length)throw new Error("Select closed polylines, solid polygons or hatch boundaries as building footprints.");
     const common={type,footprint_ids:selected,height_mm:number(values.massingHeight,true)};
     if(type==="sun_shadow")return {...common,sun_azimuth_deg:number(values.angle),sun_altitude_deg:number(values.swing)};
@@ -108,14 +113,14 @@ export function ToolkitPanel(props: {
       })();
     }}>
       <fieldset disabled={disabled}><legend>Dimensions are model millimetres</legend><div class="drafting-fields">
-        <label>Tool<select aria-label="Building tool" value={values.tool} onChange={event => set("tool", event.currentTarget.value)}>{tools.map(tool => <option key={tool} value={tool}>{tool.replaceAll("_", " ")}</option>)}</select></label>
+        <label>Tool<select aria-label="Building tool" value={values.tool} onChange={event => set("tool", event.currentTarget.value)}>{visibleTools.map(tool => <option key={tool} value={tool}>{tool.replaceAll("_", " ")}</option>)}</select></label>
         {!["divide","sun_shadow"].includes(values.tool) && field("p1", values.tool === "sky_view"?"Observer east,north":values.tool==="massing_projection"?"Projection origin east,north":values.tool === "tangent_circle" ? "Near center x,y" : ["door", "ellipse", "circle_tangents", "calculated_text"].includes(values.tool) ? "Origin x,y" : "First point x,y")}
         {!["door", "ellipse", "divide", "tangent_circle", "calculated_text","sun_shadow"].includes(values.tool) && field("p2", ["sky_view","massing_projection"].includes(values.tool)?"Diagram origin x,y":values.tool === "circle_tangents" ? "Tangent origin x,y" : "Second point x,y")}
         {["double_line", "centerline", "door", "ellipse", "circle_tangents", "tangent_circle"].includes(values.tool) && field("width", values.tool === "ellipse" ? "Radius X" : ["circle_tangents", "tangent_circle"].includes(values.tool) ? "Radius" : values.tool === "centerline" ? "Extension" : "Width", true)}
         {values.tool === "tangent_circle" && <small>Select two straight lines. Their infinite extensions define the circle; the solution nearest the specified point is previewed. Parallel lines are unsupported.</small>}
         {["window", "sliding_door", "ellipse"].includes(values.tool) && field("height", values.tool === "ellipse" ? "Radius Y" : "Depth", true)}
         {["door", "ellipse", "calculated_text"].includes(values.tool) && field("angle", "Rotation degrees", true)}
-        {["massing_projection","sun_shadow","sky_view"].includes(values.tool)&&<>
+        {isMassingTool(values.tool)&&<>
           {field("massingHeight","Building height mm",true)}
           <small>Selected closed footprints become vertical prisms with base z=0 and the same height. Flat ground and horizontal roofs. Keep the conditions report for regeneration; output is ordinary 2D geometry.</small>
         </>}

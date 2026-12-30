@@ -6,9 +6,9 @@ export const config = {
   framework: "mocha",
   reporters: ["spec"],
   mochaOpts: { timeout: 120_000 },
-  capabilities: [{ browserName: "tauri" }],
-  services: [["tauri", {
-    appBinaryPath: process.env.CAD_E2E_BINARY_PATH,
-    driverProvider: "embedded",
-  }]],
+  services: ["@wdio/tauri-service"],
+  capabilities: [{
+    browserName: "tauri",
+    "tauri:options": { application: process.env.CAD_E2E_BINARY_PATH },
+  }],
 };

@@ -4,6 +4,7 @@ use cad_model::{
     DrawingSource, Entity, LayoutConfig, ProjectEntityIndex, ProjectSource, ResolvedStroke,
     SheetOrientation, TextAlign, TextStyleDef,
 };
+use skrifa::{FontRef, charmap::Charmap, raw::TableProvider};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs;
@@ -1138,34 +1139,41 @@ impl PdfContent {
 }
 
 struct BundledFont {
-    face: ttf_parser::Face<'static>,
+    charmap: Charmap<'static>,
     ascii_glyphs: [Option<u16>; 128],
     units_per_em: u16,
     ascender: i16,
     descender: i16,
     cap_height: i16,
-    bbox: ttf_parser::Rect,
+    bbox: [i16; 4],
+}
+
+fn glyph_id(charmap: &Charmap<'_>, character: char) -> Option<u16> {
+    let id = charmap.map(character)?.to_u32();
+    u16::try_from(id).ok().filter(|&gid| gid != 0)
 }
 
 fn bundled_font() -> PdfResult<&'static BundledFont> {
     static BUNDLED_FONT: OnceLock<Result<BundledFont, String>> = OnceLock::new();
     BUNDLED_FONT
         .get_or_init(|| {
-            let face = ttf_parser::Face::parse(M_PLUS_REGULAR, 0)
-                .map_err(|error| format!("bundled M+ font is invalid: {error:?}"))?;
-            let mut ascii_glyphs = [None; 128];
-            for (byte, slot) in ascii_glyphs.iter_mut().enumerate() {
-                if let Some(ch) = char::from_u32(byte as u32) {
-                    *slot = face.glyph_index(ch).map(|gid| gid.0);
-                }
-            }
-            let units_per_em = face.units_per_em();
-            let ascender = face.ascender();
-            let descender = face.descender();
-            let cap_height = face.capital_height().unwrap_or(ascender);
-            let bbox = face.global_bounding_box();
+            let invalid = |error| format!("bundled M+ font is invalid: {error:?}");
+            let face = FontRef::new(M_PLUS_REGULAR).map_err(invalid)?;
+            let head = face.head().map_err(invalid)?;
+            let hhea = face.hhea().map_err(invalid)?;
+            let charmap = Charmap::new(&face);
+            let ascii_glyphs = std::array::from_fn(|byte| glyph_id(&charmap, byte as u8 as char));
+            let units_per_em = head.units_per_em();
+            let ascender = hhea.ascender().to_i16();
+            let descender = hhea.descender().to_i16();
+            let cap_height = face
+                .os2()
+                .map_err(invalid)?
+                .s_cap_height()
+                .unwrap_or(ascender);
+            let bbox = [head.x_min(), head.y_min(), head.x_max(), head.y_max()];
             Ok(BundledFont {
-                face,
+                charmap,
                 ascii_glyphs,
                 units_per_em,
                 ascender,
@@ -1217,7 +1225,7 @@ struct EmbeddedPdfFont {
     ascender: i16,
     descender: i16,
     cap_height: i16,
-    bbox: ttf_parser::Rect,
+    bbox: [i16; 4],
 }
 
 impl PdfFontSubset {
@@ -1234,7 +1242,7 @@ impl PdfFontSubset {
         let gid = if (character as u32) < 128 {
             self.font.ascii_glyphs[character as usize]
         } else {
-            self.font.face.glyph_index(character).map(|id| id.0)
+            glyph_id(&self.font.charmap, character)
         }
         .ok_or_else(|| {
             PdfError::Style(format!(
@@ -1358,10 +1366,10 @@ fn build_pdf_pages(pages: &[(f64, f64, &[String], &EmbeddedPdfFont)]) -> PdfResu
         )),
         ascii_object(&format!(
             "<< /Type /FontDescriptor /FontName /{PDF_FONT_NAME} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {bytes_id} 0 R >>",
-            scale_font_metric(i32::from(bbox.x_min), units),
-            scale_font_metric(i32::from(bbox.y_min), units),
-            scale_font_metric(i32::from(bbox.x_max), units),
-            scale_font_metric(i32::from(bbox.y_max), units),
+            scale_font_metric(i32::from(bbox[0]), units),
+            scale_font_metric(i32::from(bbox[1]), units),
+            scale_font_metric(i32::from(bbox[2]), units),
+            scale_font_metric(i32::from(bbox[3]), units),
             scale_font_metric(i32::from(font.ascender), units),
             scale_font_metric(i32::from(font.descender), units),
             scale_font_metric(i32::from(font.cap_height), units),

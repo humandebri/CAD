@@ -33,7 +33,8 @@ cad-diff = { path = "crates/cad-diff" }
 cad-git = { path = "crates/cad-git" }
 cad-toolkit = { path = "crates/cad-toolkit" }
 cad-exchange = { path = "crates/cad-exchange" }
-dxf = "0.6.1"
+# Published dxf 0.6.x requires chrono. Pin upstream's time migration until 0.7 is released.
+dxf = { git = "https://github.com/ixmilia/dxf-rs", rev = "b5babf8612cdbf5c840385dddb31355a46421d36" }
 cad-jww-codec = { path = "crates/cad-jww-codec" }
 cad-import-jww = { path = "crates/cad-import-jww" }
 cad-export-jww = { path = "crates/cad-export-jww" }
@@ -55,14 +56,14 @@ svg = "0.18"
 insta = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 encoding_rs = "0.8"
-chrono = "0.4.45"
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
 notify = "8.2"
 blake3 = "1.8.5"
 rayon = "1.10"
-geo = { version = "0.33.1", default-features = false }
-rstar = "0.13.0"
+geo = { version = "0.34.0", default-features = false }
+rstar = "0.14.0"
 subsetter = { version = "0.2.6", default-features = false }
-ttf-parser = "0.25.1"
-tauri = "2.11.5"
+skrifa = "0.44"
+tauri = "2.13.1"
 tauri-build = "2.6.3"
 tauri-plugin-dialog = "2.7.1"

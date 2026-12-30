@@ -27,14 +27,14 @@ cad-model.workspace = true
 cad-render-svg.workspace = true
 cad-render-pdf.workspace = true
 blake3.workspace = true
-chrono.workspace = true
+time.workspace = true
 notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
-tauri-plugin-wdio = { version = "=1.2.0", optional = true }
-tauri-plugin-wdio-webdriver = { version = "=1.2.0", optional = true }
+tauri-plugin-wdio = { version = "=2.0.0", optional = true }
+tauri-plugin-wdio-webdriver = { version = "=2.0.0", optional = true }
 tempfile.workspace = true
 toml_edit.workspace = true
 ulid.workspace = true

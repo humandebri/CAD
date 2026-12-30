@@ -19,6 +19,10 @@ jobs:
           toolchain: 1.97.1
           components: rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0
+      - run: cargo audit --deny warnings
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
@@ -70,14 +74,18 @@ jobs:
           version: 11.0.8
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.14.0
+          node-version: 24.22.1
           cache: pnpm
           cache-dependency-path: apps/viewer/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:unit
       - run: pnpm test:e2e
+      - run: pnpm exec playwright test toolkit.spec.ts --grep "basic tool list"
+        env:
+          VITE_CAD_MASSING: "0"
 
   macos-desktop-e2e:
     runs-on: macos-15
@@ -91,7 +99,7 @@ jobs:
           version: 11.0.8
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.14.0
+          node-version: 24.22.1
           cache: pnpm
           cache-dependency-path: apps/viewer/pnpm-lock.yaml
       - run: pnpm --dir apps/viewer install --frozen-lockfile --ignore-scripts

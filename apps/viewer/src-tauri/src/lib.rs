@@ -4,12 +4,12 @@
 mod head_snapshot;
 mod project_watch;
 
-use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{Emitter, Manager, Runtime, State};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ulid::Ulid;
 
 use head_snapshot::HeadSnapshotCache;
@@ -2457,7 +2457,7 @@ fn publish_ai_generation(
             .map_err(|e| e.to_string())?;
     let timestamp = json["generated_at"]
         .as_str()
-        .filter(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
+        .filter(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok())
         .ok_or_else(|| "invalid AI context generation timestamp".to_owned())?;
     context.generated_at = timestamp.to_owned();
     if json != serde_json::to_value(&context).map_err(|e| e.to_string())?
@@ -2528,7 +2528,11 @@ fn build_ai_context(
             "revision_conflict: project source changed during AI context generation".to_owned(),
         );
     }
-    let generated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let generated_at = OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .map_err(|e| e.to_string())?
+        .format(&Rfc3339)
+        .map_err(|e| e.to_string())?;
     let context = AiContext {
         schema_version: "0.3".to_owned(),
         project_path: path_string(project_path),
@@ -3056,6 +3060,9 @@ mod tests {
             .unwrap()
         };
         let mut first = make();
+        assert_eq!(first.generated_at.len(), 20);
+        assert!(first.generated_at.ends_with('Z'));
+        OffsetDateTime::parse(&first.generated_at, &Rfc3339).unwrap();
         first.generated_at = "2026-01-01T00:00:00Z".into();
         let paths = publish_ai_generation(temp.path(), first).unwrap();
         let bytes = fs::read(&paths.0).unwrap();
