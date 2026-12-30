@@ -8,7 +8,7 @@ test("acceptance drawing SVG and PDF retain their reviewed appearance", async ({
   test.skip(process.platform !== "darwin", "The reviewed raster/font baseline is macOS-specific; structural output tests run on every platform.");
   test.setTimeout(120_000);
   const root = resolve(import.meta.dirname, "../../../..");
-  const cadc = resolve(root, "target/debug/cadc");
+  const cadc = resolve(root, process.env.CARGO_TARGET_DIR || "target", "debug/cadc");
   const project = resolve(root, "examples/cad-acceptance");
   const svgPath = testInfo.outputPath("acceptance.svg");
   const pdfPath = testInfo.outputPath("acceptance.pdf");

@@ -114,7 +114,7 @@ pub fn set_writing_mode(
     if operations.is_empty() {
         return Err(invalid("no text writing modes would change"));
     }
-    Ok(GeneratedEdit { operation: EditOperation::Batch { operations }, warnings: vec!["Vertical upright text places one Unicode scalar per cell, with LF starting a column to the left. It does not perform vertical punctuation substitution, combining-character shaping, ruby or tate-chu-yoko.".into()], analysis_report: None })
+    Ok(GeneratedEdit { operation: EditOperation::Batch { operations }, warnings: vec!["Vertical upright text places one Unicode scalar per cell, with LF starting a column to the left. It does not perform vertical punctuation substitution, combining-character shaping, ruby or tate-chu-yoko.".into()], #[cfg(feature = "massing")] analysis_report: None })
 }
 
 pub fn set_style(
@@ -161,6 +161,7 @@ pub fn set_style(
     Ok(GeneratedEdit {
         operation: EditOperation::Batch { operations },
         warnings: Vec::new(),
+        #[cfg(feature = "massing")]
         analysis_report: None,
     })
 }

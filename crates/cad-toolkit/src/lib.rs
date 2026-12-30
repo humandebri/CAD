@@ -3,6 +3,7 @@
 pub mod clipboard;
 pub mod clipboard_jws;
 pub mod drafting;
+#[cfg(feature = "massing")]
 pub mod massing;
 pub mod measure;
 pub mod part_library;

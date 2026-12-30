@@ -9,6 +9,8 @@ name = "cad_desktop"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+default = ["massing"]
+massing = ["cad-toolkit/massing"]
 desktop-e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 
 [build-dependencies]

@@ -1,0 +1,33 @@
+name: CAD maintenance
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 21 * * 0"
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.0.8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - run: python3 scripts/dependency-review.py
+  performance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 scripts/performance.py > performance.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cad-performance
+          path: performance.json

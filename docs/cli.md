@@ -1,6 +1,10 @@
 # CLI リファレンス（`cadc` 全 35 サブコマンド・`cad-audit`）
 
+必須引数とオプションは自動生成した [CLI 引数一覧](cli-usage.md) で確認できます。
+
 概要・クイックスタートは [README](../README.md)、文書一覧は [ドキュメント案内](README.md) を参照してください。
+
+以下は既定のビルドを対象にしています。`--no-default-features` でビルドすると、`analyze-massing`、`generate --analysis-out`、投影・日影・天空率の生成リクエストは利用できません。
 
 すべての `cadc` コマンドはリポジトリルートから `cargo run -p cad-cli -- <SUBCOMMAND>` で実行します。
 
