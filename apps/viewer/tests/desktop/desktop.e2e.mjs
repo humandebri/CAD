@@ -28,6 +28,17 @@ async function activate(element) {
   }, 0), element);
 }
 
+async function activateHistory(action) {
+  // A watcher refresh can disable the button between separate WebDriver calls.
+  // Check and dispatch in one task, and never retry a dispatched history action.
+  await browser.waitUntil(() => browser.execute(label => {
+    const button = document.querySelector(`button[aria-label="${label}"]`);
+    if (!button || button.matches(":disabled") || document.querySelector(".live-review-status.is-refreshing")) return false;
+    button.click();
+    return true;
+  }, action), { timeout: 15_000, timeoutMsg: `${action} did not become available after review` });
+}
+
 function jwsLineFixture() {
   const chunks=[];
   const u16=value=>{const b=Buffer.alloc(2);b.writeUInt16LE(value);chunks.push(b);};
@@ -214,8 +225,7 @@ describe("CAD Review desktop", () => {
     await $("div[aria-label='Measured geometry']").waitForDisplayed({timeout:10_000});
     assert.match(await $("div[aria-label='Measured geometry']").getText(), /Overlapping areas are excluded/);
     assert.equal(readFileSync(entitiesPath, "utf8"), beforeMeasurement, "measurement changed canonical source");
-    await $("button[aria-label='Undo']").waitForEnabled({ timeout: 10_000 });
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => readFileSync(entitiesPath, "utf8").trim().split("\n").filter(Boolean).length === beforeCount, {timeout:10_000});
 
     await $(".comment-select-button").waitForEnabled({ timeout:10_000 });
@@ -304,8 +314,7 @@ describe("CAD Review desktop", () => {
     assert.equal(readFileSync(entitiesPath,"utf8"),mergeEntitiesBefore,"merge overwrote local geometry");
     assert.deepEqual(readFileSync(resolve(projectPath,".git/index")),mergeIndexBefore,"merge changed Git index");
     assert.equal(execFileSync("git",["-C",projectPath,"rev-parse","HEAD"],{encoding:"utf8"}),mergeHeadBefore,"merge moved HEAD");
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>readFileSync(projectSourcePath,"utf8")===projectSourceBefore,{timeout:15_000});
     await $("h1=house-small").waitForDisplayed({timeout:15_000});
     assert.equal(readFileSync(entitiesPath,"utf8"),mergeEntitiesBefore);
@@ -386,7 +395,7 @@ describe("CAD Review desktop", () => {
     assert.deepEqual(added[0].p1,portablePart.entities[0].p1.map(coordinate=>coordinate+10000));
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
     assert.equal(JSON.parse(execFileSync(cadc,["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>readFileSync(importedEntitiesPath,"utf8")===pastedBefore,{timeout:15_000});
     assert.equal(readFileSync(resolve(importedPath,"rules/styles.toml"),"utf8"),stylesBeforePaste);
     assert.equal(readFileSync(resolve(importedPath,"rules/layers.toml"),"utf8"),layersBeforePaste);
@@ -414,7 +423,7 @@ describe("CAD Review desktop", () => {
     assert.equal(jwsAdded.length,1);assert.deepEqual(jwsAdded[0].p1,[5000,6000]);assert.deepEqual(jwsAdded[0].p2,[1000,8000]);
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
     assert.equal(JSON.parse(execFileSync(cadc,["check",importedPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>readFileSync(importedEntitiesPath,"utf8")===pastedBefore,{timeout:15_000});
     assert.equal(readFileSync(resolve(importedPath,"rules/styles.toml"),"utf8"),stylesBeforePaste);
     assert.equal(readFileSync(resolve(importedPath,"rules/layers.toml"),"utf8"),layersBeforePaste);
@@ -524,8 +533,7 @@ describe("CAD Review desktop", () => {
     assert(scaled.points.some(point => point[0] === 22000),
       `scale did not double geometry around its base point: ${JSON.stringify(scaled.points)}`);
     await waitDimension(dimension.id,"2000");
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:10_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>source()===beforeStretch,{timeout:10_000});
     await waitDimension(dimension.id,"1000");
 
@@ -537,12 +545,10 @@ describe("CAD Review desktop", () => {
     assert(stretched.points.some(point => point[0] === 20000), "stretch moved vertices outside its rectangle");
     await waitDimension(dimension.id, "1300");
     const afterStretch = source();
-    await $("button[aria-label='Undo']").waitForEnabled({ timeout: 10_000 });
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => source() === beforeStretch, { timeout: 10_000 });
     await waitDimension(dimension.id, "1000");
-    await $("button[aria-label='Redo']").waitForEnabled({ timeout: 10_000 });
-    await activate(await $("button[aria-label='Redo']"));
+    await activateHistory("Redo");
     await browser.waitUntil(() => source() === afterStretch, { timeout: 10_000 });
     await waitDimension(dimension.id, "1300");
 
@@ -647,11 +653,9 @@ describe("CAD Review desktop", () => {
     const tangent = entities().find(entity => entity.type === "circle" && Math.abs(entity.radius - 100) < 1e-9);
     assert(tangent, "tangent circle was not saved");
     assert(Math.abs(tangent.center[0] - 1100) < 1e-7 && Math.abs(tangent.center[1] - 100) < 1e-7);
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => source() === beforeTangentPreview, {timeout:15_000});
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => source() === beforeTangent, {timeout:15_000});
     await command("text");
     await $("textarea[aria-label='Text value']").setValue("既存壁と既存壁");
@@ -681,8 +685,7 @@ describe("CAD Review desktop", () => {
     const styled = entities().find(e => e.id === annotation.id);
     assert.equal(styled.value, "改修壁と改修壁");
     assert.deepEqual(styled.at, annotation.at);
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => source() === beforeStylePreview, {timeout:15_000});
     await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
     await activate(await $(".text-tools-panel summary"));
@@ -697,8 +700,7 @@ describe("CAD Review desktop", () => {
     assert.equal(verticalAnnotation.value,"改修壁と改修壁");
     assert.deepEqual(verticalAnnotation.at,annotation.at);
     assert.equal(verticalAnnotation.style,annotation.style);
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>source()===beforeWritingDirection,{timeout:15_000});
     await activate(await $(".toolkit-panel > summary"));
     await browser.execute(element => {element.value="calculated_text"; element.dispatchEvent(new Event("change", {bubbles:true}));}, await $("select[aria-label='Building tool']"));
@@ -718,8 +720,7 @@ describe("CAD Review desktop", () => {
     assert.equal(source(), beforeCalculation);
     await activate(await $("button=Apply building preview"));
     await browser.waitUntil(() => entities().some(e => e.type === "text" && e.value === "面積: 2.00 m²"), {timeout:15_000});
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(() => source() === beforeCalculation, {timeout:15_000});
     const massingFootprint = entities().find(e=>e.type==="polyline" && e.closed);
     assert(massingFootprint,"standalone massing footprint is missing");
@@ -766,7 +767,7 @@ describe("CAD Review desktop", () => {
       await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
       assert.equal(JSON.parse(execFileSync(cadc,["check",projectPath,"--target","cad","--format","json","--out","-"],{encoding:"utf8"})).status,"ok");
       assert.deepEqual(readFileSync(`${projectPath}/.git/index`),indexBeforeMassing);
-      await activate(await $("button[aria-label='Undo']"));
+      await activateHistory("Undo");
       await browser.waitUntil(()=>source()===beforeMassing,{timeout:15_000});
       await waitEntity(massingFootprint.id);
     }
@@ -793,11 +794,9 @@ describe("CAD Review desktop", () => {
     const pickedRectangle = entities().find(e=>!idsBeforeAttributes.has(e.id) && e.id!==prototype.id);
     assert.equal(pickedRectangle.type,"polyline");
     assert.equal(pickedRectangle.layer,prototype.layer);assert.equal(pickedRectangle.pen,prototype.pen);
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>source()===beforePickup,{timeout:15_000});
-    await $("button[aria-label='Undo']").waitForEnabled({timeout:15_000});
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>source()===beforeAttributes,{timeout:15_000});
     await $("button=Clear acquired attributes").waitForEnabled({timeout:15_000});
     await activate(await $("button=Clear acquired attributes"));
@@ -825,7 +824,7 @@ describe("CAD Review desktop", () => {
     assert.deepEqual(readFileSync(`${projectPath}/.git/index`),sheetIndexBefore);
     await command("line");
     assert.equal(source(),sheetGeometryBefore);
-    await activate(await $("button[aria-label='Undo']"));
+    await activateHistory("Undo");
     await browser.waitUntil(()=>readFileSync(sheetLayoutPath,"utf8")===sheetLayoutBefore,{timeout:15_000});
     assert.equal(source(),sheetGeometryBefore);
     await command("print_preview");

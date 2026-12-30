@@ -355,7 +355,8 @@ function App() {
 
   // Every review can change history, including layout/block-only edits and
   // watcher catch-up with unchanged drawing, comment, and layer revisions.
-  useEffect(() => {
+  // Invalidate the previous snapshot before the updated project becomes interactive.
+  useLayoutEffect(() => {
     const sequence = ++historySequenceRef.current;
     if (!isDesktop || projectState === null || artifacts === null) {
       setHistoryState(null);
