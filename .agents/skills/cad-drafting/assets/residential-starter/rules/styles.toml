@@ -1,0 +1,240 @@
+[colors.ink]
+rgb = "#202830"
+print_width = 0.13
+
+[colors.detail]
+rgb = "#626A71"
+print_width = 0.13
+
+[colors.dim]
+rgb = "#65727A"
+print_width = 0.13
+
+[colors.wall]
+rgb = "#D3D5D6"
+print_width = 0.13
+
+[colors.living]
+rgb = "#FBF8EE"
+print_width = 0.13
+
+[colors.storage]
+rgb = "#FAF0F0"
+print_width = 0.13
+
+[colors.wet]
+rgb = "#EFF6FA"
+print_width = 0.13
+
+[colors.stairs]
+rgb = "#F4E8CF"
+print_width = 0.13
+
+[colors.tile]
+rgb = "#EAECEC"
+print_width = 0.13
+
+[line_types.solid]
+dash = []
+
+[text_styles.room]
+font_family = "Hiragino Sans"
+height = 200
+width = 170
+spacing = 0
+align = "center"
+
+[text_styles.small]
+font_family = "Hiragino Sans"
+height = 135
+width = 105
+spacing = 0
+align = "center"
+
+[text_styles.title]
+font_family = "Hiragino Sans"
+height = 320
+width = 240
+spacing = 0
+align = "left"
+
+[text_styles.note]
+font_family = "Hiragino Sans"
+height = 145
+width = 115
+spacing = 0
+align = "left"
+
+[text_styles.dim]
+font_family = "Hiragino Sans"
+height = 145
+width = 95
+spacing = 0
+align = "center"
+
+[dimension_styles.dim]
+text_style = "dim"
+arrow_size = 65
+extension_gap = 80
+precision = 0
+unit = "mm"
+
+[colors.annotation]
+rgb = "#345B77"
+print_width = 0.1
+
+[text_styles.ceiling]
+font_family = "Hiragino Sans"
+height = 135
+width = 95
+spacing = 0
+align = "center"
+
+[text_styles.tag]
+font_family = "Hiragino Sans"
+height = 135
+width = 75
+spacing = 0
+align = "center"
+
+[text_styles.schedule]
+font_family = "Hiragino Sans"
+height = 155
+width = 120
+spacing = 0
+align = "left"
+
+[text_styles.schedule_title]
+font_family = "Hiragino Sans"
+height = 240
+width = 185
+spacing = 0
+align = "left"
+
+[text_styles.elev]
+font_family = "Hiragino Sans"
+height = 90
+width = 63
+spacing = 0
+align = "left"
+
+[text_styles.elev_title]
+font_family = "Hiragino Sans"
+height = 150
+width = 108
+spacing = 0
+align = "left"
+
+[colors.annotation_paper]
+rgb = "#FFFFFF"
+print_width = 0.1
+
+[colors.storage_parts]
+rgb = "#287266"
+print_width = 0.13
+
+[line_types.storage_above]
+dash = [60, 40]
+
+[text_styles.storage_note]
+font_family = "Hiragino Sans"
+height = 110
+width = 80
+spacing = 0
+align = "left"
+
+[text_styles.storage_tag]
+font_family = "Hiragino Sans"
+height = 110
+width = 70
+spacing = 0
+align = "center"
+
+[dimension_styles.ldk_dim]
+text_style = "storage_tag"
+arrow_size = 45
+extension_gap = 80
+precision = 1
+unit = "mm"
+
+[colors.eco_gray]
+rgb = "#E5E3DF"
+print_width = 0.05
+
+[colors.media_wood]
+rgb = "#756252"
+print_width = 0.13
+
+[colors.tv_dark]
+rgb = "#303A42"
+print_width = 0.13
+
+[line_types.center_axis]
+dash = [500, 100, 10, 100]
+
+[colors.axis_gray]
+rgb = "#8B9398"
+print_width = 0.08
+
+[text_styles.joinery_thumb]
+font_family = "Hiragino Sans"
+height = 105
+width = 74
+spacing = 0
+align = "center"
+
+[text_styles.joinery_id]
+font_family = "Hiragino Sans"
+height = 145
+width = 95
+spacing = 0
+align = "left"
+
+[text_styles.north_mark]
+font_family = "Hiragino Sans"
+height = 230
+width = 165
+spacing = 0
+align = "center"
+
+[line_types.pipe_dot]
+dash = [8.0, 60.0]
+
+[line_types.stair_projection]
+dash = [80.0, 50.0]
+
+[text_styles.window_head]
+font_family = "Hiragino Sans"
+height = 125
+width = 65
+spacing = 0
+align = "center"
+
+[text_styles.elev_short_dim]
+font_family = "Hiragino Sans"
+height = 95
+width = 40
+spacing = 0
+align = "center"
+
+[dimension_styles.elev_short_dim]
+text_style = "elev_short_dim"
+arrow_size = 45
+extension_gap = 80
+precision = 0
+unit = "mm"
+
+[pens.wall_fill]
+color = "wall"
+line_type = "solid"
+line_width = 0.05
+
+[pens.floor_living_fill]
+color = "living"
+line_type = "solid"
+line_width = 0.05
+
+[pens.white_mask]
+color = "annotation_paper"
+line_type = "solid"
+line_width = 0.05

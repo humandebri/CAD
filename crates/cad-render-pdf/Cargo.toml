@@ -9,6 +9,7 @@ cad-check.workspace = true
 cad-edit.workspace = true
 cad-model.workspace = true
 blake3.workspace = true
+rayon.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 subsetter.workspace = true

@@ -1,0 +1,9 @@
+schema_version = "0.3"
+active_layout = "default"
+[layouts.default]
+name = "default"
+paper = "A3"
+orientation = "landscape"
+scale = "1/50"
+origin = [0,0]
+margins = [10,10,10,10]

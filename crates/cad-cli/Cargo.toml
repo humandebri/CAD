@@ -12,6 +12,7 @@ path = "src/main.rs"
 resvg.workspace = true
 schemars.workspace = true
 blake3.workspace = true
+rayon.workspace = true
 cad-check.workspace = true
 cad-exchange.workspace = true
 cad-diff.workspace = true

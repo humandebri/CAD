@@ -171,10 +171,18 @@ pub fn render_drawings_pdf(
     }
     ensure_project_checked(project)?;
     let entity_index = ProjectEntityIndex::new(project);
-    let pages = resolved
-        .into_iter()
-        .map(|(drawing, layout)| render_resolved_page(project, &entity_index, drawing, layout))
-        .collect::<PdfResult<Vec<_>>>()?;
+    let pages = if resolved.len() > 1 {
+        use rayon::prelude::*;
+        resolved
+            .into_par_iter()
+            .map(|(drawing, layout)| render_resolved_page(project, &entity_index, drawing, layout))
+            .collect::<PdfResult<Vec<_>>>()?
+    } else {
+        resolved
+            .into_iter()
+            .map(|(drawing, layout)| render_resolved_page(project, &entity_index, drawing, layout))
+            .collect::<PdfResult<Vec<_>>>()?
+    };
     let pages = pages
         .iter()
         .map(|page| {

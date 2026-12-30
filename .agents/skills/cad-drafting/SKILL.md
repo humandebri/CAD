@@ -11,6 +11,7 @@ description: このCADのTOML・NDJSONを直接編集して2D図面を作図・�
 
 - リポジトリルートと対象CADプロジェクトを区別する。CLIはリポジトリルートで実行し、対象プロジェクトには絶対パスを渡す。
 - 適用されるAGENTS.md、既存差分、対象図面のレイアウト・レイヤー・スタイル・ブロックを読む。ユーザーの既存変更を保持する。
+- 住宅図面をゼロから作る、またはhouse-planと同じ描き方に揃える場合は、着手前に [住宅図面の基本ルール](references/residential-basics.md) を読む。共通の表現・作図順と案件固有の寸法を分け、線・文字・表・展開図の基準を先に決める。
 - 現行仕様は `crates/cad-model/src/lib.rs`、寸法は `crates/cad-model/src/dimensions.rs`、コマンドは `crates/cad-cli/src/main.rs` を参照する。`examples/direct-edit-guide` に全図形種・固定点/参照点寸法の検査可能な実例がある。形式・座標換算・直接編集候補・画像一括出力には [直接編集の支援](references/direct-edit.md) を読む。これらのパスはリポジトリルート基準。未知のフィールドを独自に追加しない。
 - 新規図面、座標変換、複写、参照寸法、用紙設定には [正本編集の手引き](references/source-editing.md) を読む。Gitの版を比較する依頼には隣の `cad-review` スキルを使える。
 - 通り芯の変更、部品の一式移動、建具の変更を複数図面へ反映する場合は [寸法・ブロック・関連図面の更新](references/related-edits.md) を読む。既存の参照寸法とブロックを優先し、図面間の対応は案件側で明示する。

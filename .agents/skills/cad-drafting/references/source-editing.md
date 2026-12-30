@@ -4,7 +4,7 @@
 
 ## 図面と座標
 
-新規プロジェクトでは小さな既存サンプルを参考に、`cad.project.toml`、`rules/layers.toml`、`rules/styles.toml`、`drawings/<NAME>/layouts.toml`、`entities.ndjson` を作る。サンプルから取り込む定義は必要なものを選び、来歴・生成物・コメントはテンプレートとして複製しない。CLIに `new`、`edit`、`render --drawing` は存在しない。DesktopのNew ProjectとCLIを混同しない。
+新規プロジェクトでは小さな既存サンプルを参考に、`cad.project.toml`、`rules/layers.toml`、`rules/styles.toml`、`drawings/<NAME>/layouts.toml`、`entities.ndjson` を作る。住宅図面には [住宅用の初期設定](../assets/residential-starter/cad.project.toml) を使える。サンプルから取り込む定義は必要なものを選び、来歴・生成物・コメントはテンプレートとして複製しない。現行CLIに `new` はない。`edit` は編集要求をプレビュー・適用するコマンド、`render --drawing NAME` は図面指定の描画コマンドとして存在する。DesktopのNew ProjectとCLIを混同しない。
 
 座標はモデル空間のmm、Xは右、Yは上、角度は度。1:50の5000mmは正本で5000のまま。SVGのY反転を正本へ書き戻さない。
 

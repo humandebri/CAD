@@ -112,19 +112,48 @@ pub fn export(
     fs::create_dir(directory).into_diagnostic()?;
     let mut files = Vec::new();
     files.push(publish(directory, "set.pdf", &pdf)?);
+    let rendered_sheets: Vec<(String, Option<Vec<u8>>)> = if selections.len() > 1 {
+        use rayon::prelude::*;
+        selections
+            .par_iter()
+            .map(|(name, layout)| -> Result<(String, Option<Vec<u8>>)> {
+                let svg =
+                    cad_render_svg::render_drawing_layout_svg(source, name, layout.as_deref())
+                        .into_diagnostic()?;
+                let png = match preview_dpi {
+                    Some(dpi) => Some(crate::preview_png::render(&svg, dpi)?),
+                    None => None,
+                };
+                Ok((svg, png))
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        selections
+            .iter()
+            .map(|(name, layout)| -> Result<(String, Option<Vec<u8>>)> {
+                let svg =
+                    cad_render_svg::render_drawing_layout_svg(source, name, layout.as_deref())
+                        .into_diagnostic()?;
+                let png = match preview_dpi {
+                    Some(dpi) => Some(crate::preview_png::render(&svg, dpi)?),
+                    None => None,
+                };
+                Ok((svg, png))
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
     let mut pages = Vec::new();
-    for (index, (name, layout)) in selections.iter().enumerate() {
+    for (index, ((name, layout), (svg, png))) in
+        selections.iter().zip(rendered_sheets.iter()).enumerate()
+    {
         let prefix = format!("{:03}", index + 1);
-        let svg = cad_render_svg::render_drawing_layout_svg(source, name, layout.as_deref())
-            .into_diagnostic()?;
         files.push(publish(
             directory,
             &format!("{prefix}.svg"),
             svg.as_bytes(),
         )?);
-        if let Some(dpi) = preview_dpi {
-            let png = crate::preview_png::render(&svg, dpi)?;
-            files.push(publish(directory, &format!("{prefix}.png"), &png)?);
+        if let Some(png) = png {
+            files.push(publish(directory, &format!("{prefix}.png"), png)?);
         }
         let drawing = source
             .drawings

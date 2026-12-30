@@ -1,5 +1,6 @@
 //! Closed boundary extraction. This never extends edges or heals geometric gaps.
 use super::*;
+use rstar::{AABB, RTree};
 
 /// Resolve the innermost closed region under `point`, including its immediate holes.
 pub fn hatch_region(

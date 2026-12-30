@@ -1,0 +1,183 @@
+[layers."0-1"]
+name = "壁"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.25
+
+[layers."0-2"]
+name = "建具"
+visible = true
+printable = true
+color = "detail"
+line_type = "solid"
+line_width = 0.13
+
+[layers."0-3"]
+name = "階段・設備"
+visible = true
+printable = true
+color = "detail"
+line_type = "solid"
+line_width = 0.13
+
+[layers."0-4"]
+name = "室名"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.18
+
+[layers."0-5"]
+name = "寸法"
+visible = true
+printable = true
+color = "dim"
+line_type = "solid"
+line_width = 0.1
+
+[layers."0-6"]
+name = "床色"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.05
+
+[layers."0-7"]
+name = "注記・図枠"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.13
+
+[layers."0-8"]
+name = "天井高・建具記号"
+visible = true
+printable = true
+color = "annotation"
+line_type = "solid"
+line_width = 0.1
+
+[layers."0-9"]
+name = "収納部品・製品対応"
+visible = true
+printable = true
+color = "storage_parts"
+line_type = "solid"
+line_width = 0.13
+
+[layers."0-A"]
+name = "収納上部棚"
+visible = true
+printable = true
+color = "storage_parts"
+line_type = "storage_above"
+line_width = 0.1
+
+[layers."0-B"]
+name = "通り芯記号"
+visible = true
+printable = true
+color = "annotation"
+line_type = "solid"
+line_width = 0.1
+
+[layers."0-C"]
+name = "LIXIL水回り機器"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.10
+
+[layers."0-D"]
+name = "展開図参考投影"
+visible = true
+printable = true
+color = "detail"
+line_type = "storage_above"
+line_width = 0.10
+
+[layers."0-E"]
+name = "テレビ・テレビ収納"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.13
+
+[layers."0-F"]
+name = "アクセント壁・家具着色"
+visible = true
+printable = true
+color = "detail"
+line_type = "solid"
+line_width = 0.05
+
+[layers."0-G"]
+name = "家具内記号"
+visible = true
+printable = true
+color = "annotation_paper"
+line_type = "solid"
+line_width = 0.1
+
+[layers."1-0"]
+name = "壁中心・通り芯（一点鎖線）"
+visible = true
+printable = true
+color = "axis_gray"
+line_type = "center_axis"
+line_width = 0.08
+
+[layers."1-1"]
+name = "方位記号"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.10
+
+[layers."1-2"]
+name = "ハンガーパイプ（点線）"
+visible = true
+printable = true
+color = "ink"
+line_type = "pipe_dot"
+line_width = 0.10
+
+[layers."1-3"]
+name = "階段壁付手すり"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.10
+
+[layers."1-4"]
+name = "階段昇降経路・矢印"
+visible = true
+printable = true
+color = "detail"
+line_type = "solid"
+line_width = 0.07
+
+[layers."1-5"]
+name = "階段上部の投影"
+visible = true
+printable = true
+color = "detail"
+line_type = "stair_projection"
+line_width = 0.08
+
+[layers."1-6"]
+name = "手すり壁（細線・白抜き）"
+visible = true
+printable = true
+color = "ink"
+line_type = "solid"
+line_width = 0.13

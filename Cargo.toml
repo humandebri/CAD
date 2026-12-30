@@ -58,6 +58,7 @@ encoding_rs = "0.8"
 chrono = "0.4.45"
 notify = "8.2"
 blake3 = "1.8.5"
+rayon = "1.10"
 geo = { version = "0.33.1", default-features = false }
 rstar = "0.13.0"
 subsetter = { version = "0.2.6", default-features = false }

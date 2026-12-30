@@ -182,7 +182,8 @@ pub fn check_project_for_target(
 
 #[must_use]
 pub fn check_loaded_project(project: &ProjectSource) -> CheckReport {
-    let mut checker = Checker::new(project);
+    let entity_index = cad_model::ProjectEntityIndex::new(project);
+    let mut checker = Checker::new(project, &entity_index);
     checker.check();
     CheckReport::new(checker.diagnostics)
 }
@@ -656,15 +657,18 @@ fn push_jww_diagnostic(
 
 struct Checker<'a> {
     project: &'a ProjectSource,
-    entity_index: cad_model::ProjectEntityIndex<'a>,
+    entity_index: &'a cad_model::ProjectEntityIndex<'a>,
     diagnostics: Vec<CheckDiagnostic>,
 }
 
 impl<'a> Checker<'a> {
-    fn new(project: &'a ProjectSource) -> Self {
+    fn new(
+        project: &'a ProjectSource,
+        entity_index: &'a cad_model::ProjectEntityIndex<'a>,
+    ) -> Self {
         Self {
             project,
-            entity_index: cad_model::ProjectEntityIndex::new(project),
+            entity_index,
             diagnostics: Vec::new(),
         }
     }
@@ -993,6 +997,95 @@ impl<'a> Checker<'a> {
             }
         }
 
+        const PARALLEL_ENTITY_THRESHOLD: usize = 1024;
+        if total_entities >= PARALLEL_ENTITY_THRESHOLD {
+            use rayon::prelude::*;
+            let mut drawing_dups: Vec<(String, Vec<Option<usize>>)> =
+                Vec::with_capacity(self.project.drawings.len());
+            for drawing in &self.project.drawings {
+                let file_idx = files.len();
+                let file = self.entity_file(&drawing.name);
+                files.push(file.clone());
+                let mut dups = Vec::with_capacity(drawing.entities.len());
+                for record in &drawing.entities {
+                    let id = record.entity.id().as_str();
+                    if let Some(&first_idx) = ids.get(id) {
+                        dups.push(Some(first_idx));
+                    } else {
+                        ids.insert(id, file_idx);
+                        dups.push(None);
+                    }
+                }
+                drawing_dups.push((file, dups));
+            }
+            let project = self.project;
+            let entity_index = self.entity_index;
+            let files_ref = &files;
+            let per_drawing_diags: Vec<Vec<CheckDiagnostic>> = self
+                .project
+                .drawings
+                .par_iter()
+                .zip(drawing_dups.par_iter())
+                .map(|(drawing, (file, dups))| {
+                    const CHUNK_SIZE: usize = 256;
+                    if drawing.entities.len() >= CHUNK_SIZE * 2 {
+                        drawing
+                            .entities
+                            .par_chunks(CHUNK_SIZE)
+                            .zip(dups.par_chunks(CHUNK_SIZE))
+                            .flat_map(|(rec_chunk, dup_chunk)| {
+                                let mut local = Checker::new(project, entity_index);
+                                for (record, dup_first_idx) in
+                                    rec_chunk.iter().zip(dup_chunk.iter())
+                                {
+                                    if let Some(first_idx) = dup_first_idx {
+                                        let id = record.entity.id().as_str();
+                                        let first_file = &files_ref[*first_idx];
+                                        local.push_entity(
+                                            file,
+                                            record,
+                                            "reference.duplicate_id",
+                                            Some("id"),
+                                            format!(
+                                                "entity id {id:?} already appears in {first_file}"
+                                            ),
+                                        );
+                                    }
+                                    local.check_entity_references(file, record);
+                                    local.check_entity_geometry(file, record);
+                                    local.check_annotation_layer(file, record);
+                                }
+                                local.diagnostics
+                            })
+                            .collect()
+                    } else {
+                        let mut local = Checker::new(project, entity_index);
+                        for (record, dup_first_idx) in drawing.entities.iter().zip(dups.iter()) {
+                            if let Some(first_idx) = dup_first_idx {
+                                let id = record.entity.id().as_str();
+                                let first_file = &files_ref[*first_idx];
+                                local.push_entity(
+                                    file,
+                                    record,
+                                    "reference.duplicate_id",
+                                    Some("id"),
+                                    format!("entity id {id:?} already appears in {first_file}"),
+                                );
+                            }
+                            local.check_entity_references(file, record);
+                            local.check_entity_geometry(file, record);
+                            local.check_annotation_layer(file, record);
+                        }
+                        local.diagnostics
+                    }
+                })
+                .collect();
+            for diags in per_drawing_diags {
+                self.diagnostics.extend(diags);
+            }
+            return;
+        }
+
         for drawing in &self.project.drawings {
             let file_idx = files.len();
             let file = self.entity_file(&drawing.name);
@@ -1122,7 +1215,7 @@ impl<'a> Checker<'a> {
             Entity::Dimension { style, .. } => {
                 if let Err(message) = cad_model::evaluate_dimension_with_index(
                     self.project,
-                    &self.entity_index,
+                    self.entity_index,
                     &record.entity,
                 ) {
                     self.push_entity(
