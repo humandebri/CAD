@@ -455,8 +455,13 @@ describe("CAD Review desktop", () => {
       await browser.waitUntil(async () => (await panel.getText()).includes("Preview ready"), {
         timeout: 15_000, timeoutMsg: "geometry preview did not become ready",
       });
+      const beforeApply = source();
       await activate(await panel.$("button=Apply"));
       await panel.waitForExist({ reverse: true, timeout: 15_000 });
+      // Closing the preview alone does not establish that the drawing was saved.
+      await browser.waitUntil(() => source() !== beforeApply, {
+        timeout: 15_000, timeoutMsg: "preview closed without persisting the drawing edit",
+      });
     };
     const waitEntity = async (id) => {
       await browser.waitUntil(() => browser.execute(
@@ -500,15 +505,24 @@ describe("CAD Review desktop", () => {
     assert.equal(dimension.measurement.first.entity_id, rectangle.id);
     assert.equal(dimension.measurement.second.entity_id, rectangle.id);
     await waitDimension(dimension.id, "1000");
+    await browser.waitUntil(async () => !(await $(".live-review-status.is-refreshing").isExisting()), { timeout: 15_000 });
     const beforeStretch = source();
 
     await command("select");
     await activate(await $(`.drawing-stage [data-entity-id='${rectangle.id}']`));
+    await $(`.drawing-stage [data-entity-id='${rectangle.id}'].is-selected`).waitForExist({
+      timeout: 10_000, timeoutMsg: "rectangle was not selected before scaling",
+    });
     await command("scale");
-    await $("input[aria-label='Scale factor']").setValue("2");
+    const factor = await $("input[aria-label='Scale factor']");
+    await factor.setValue("2");
+    assert.equal(await factor.getValue(), "2", "scale factor input did not accept the requested value");
     await command("20000,20000");
     await applyPreview();
-    assert(entities().find(e=>e.id===rectangle.id).points.some(point=>point[0]===22000),"scale did not preserve the ID and double geometry around its base point");
+    const scaled = entities().find(entity => entity.id === rectangle.id);
+    assert(scaled, "scale did not preserve the rectangle ID");
+    assert(scaled.points.some(point => point[0] === 22000),
+      `scale did not double geometry around its base point: ${JSON.stringify(scaled.points)}`);
     await waitDimension(dimension.id,"2000");
     await $("button[aria-label='Undo']").waitForEnabled({timeout:10_000});
     await activate(await $("button[aria-label='Undo']"));
